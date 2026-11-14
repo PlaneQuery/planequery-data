@@ -1,3 +1,5 @@
+import filecmp
+import hashlib
 import os
 import shutil
 import tempfile
@@ -49,7 +51,7 @@ def archive_file(
     archive_path: str | Path,
     prefix: str = "",
 ) -> Path:
-    """Atomically copy a source log into the same key layout used in S3."""
+    """Atomically archive a log without replacing any existing file."""
     source = Path(file_path)
     relative_path = source.relative_to(Path(base_path))
     destination = Path(archive_path)
@@ -68,9 +70,40 @@ def archive_file(
 
     try:
         shutil.copy2(source, temporary_path)
-        os.replace(temporary_path, destination)
-    except BaseException:
+        return _publish_without_replacing(temporary_path, destination)
+    finally:
         temporary_path.unlink(missing_ok=True)
-        raise
 
-    return destination
+
+def _publish_without_replacing(temporary_path: Path, destination: Path) -> Path:
+    """Publish with a hard link so an existing destination cannot be replaced."""
+    try:
+        os.link(temporary_path, destination)
+        return destination
+    except FileExistsError:
+        if filecmp.cmp(temporary_path, destination, shallow=False):
+            return destination
+
+    digest = _sha256(temporary_path)[:12]
+    counter = 0
+    while True:
+        counter_suffix = "" if counter == 0 else f"-{counter}"
+        collision_path = destination.with_name(
+            f"{destination.stem}.conflict-{digest}{counter_suffix}"
+            f"{destination.suffix}"
+        )
+        try:
+            os.link(temporary_path, collision_path)
+            return collision_path
+        except FileExistsError:
+            if filecmp.cmp(temporary_path, collision_path, shallow=False):
+                return collision_path
+            counter += 1
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

@@ -7,9 +7,6 @@ services:
     restart: unless-stopped
     env_file:
       - .env.prod
-    environment:
-      - AWS_CONFIG_FILE=/root/.aws/config
-      - AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials
     volumes:
       - sfdps-logs:/app/sfdps:ro
       - tfms-logs:/app/tfms:ro
@@ -22,7 +19,6 @@ services:
         target: /app/output
         bind:
           create_host_path: false
-      - ~/.aws:/root/.aws:ro
     networks:
       - planequery
     logging:
