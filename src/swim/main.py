@@ -1,8 +1,12 @@
 import os, time, queue, threading
 print(os.environ["ENVIRONMENT"])
 import os
+from pathlib import Path
 
 from local_archive import enabled_from_env, local_archive_path_from_env
+
+WATCHERS_READY_PATH = Path("/tmp/swim-watchers-ready")
+WATCHERS_READY_PATH.unlink(missing_ok=True)
 
 if os.environ["ENVIRONMENT"] == "production":
     SWIM_SFDPS_PATH = "/app/sfdps"
@@ -103,6 +107,7 @@ if os.environ["ENVIRONMENT"] == "production":
         local_archive_path=local_archive_path,
         s3_upload_enabled=s3_upload_enabled,
     )
+    WATCHERS_READY_PATH.touch()
 
 q = queue.Queue(maxsize=100_000)  # tune for memory
 threading.Thread(target=reader_thread, args=(q,), daemon=True).start()

@@ -1,3 +1,15 @@
+x-jumpstart-service: &jumpstart-service
+  image: planequery-swim-jumpstart:local
+  build:
+    # planequery-data and jumpstart-latest are sibling checkouts.
+    context: ../jumpstart-latest
+  restart: unless-stopped
+  depends_on:
+    swim-updating:
+      condition: service_healthy
+  networks:
+    - planequery
+
 services:
   swim-updating:
     build:
@@ -7,13 +19,23 @@ services:
     restart: unless-stopped
     env_file:
       - .env.prod
+    environment:
+      SWIM_LOCAL_ARCHIVE_ENABLED: ${SWIM_LOCAL_ARCHIVE_ENABLED:-true}
+      SWIM_LOCAL_ARCHIVE_PATH: /app/output
+      SWIM_S3_UPLOAD_ENABLED: ${SWIM_S3_UPLOAD_ENABLED:-false}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/swim-watchers-ready"]
+      interval: 1s
+      timeout: 1s
+      retries: 30
+      start_period: 2s
     volumes:
       - sfdps-logs:/app/sfdps:ro
       - tfms-logs:/app/tfms:ro
       # Durable Hive-partitioned archive. The host path is required from the
       # Compose environment; /app/output is the stable in-container path.
       # Set SWIM_LOCAL_ARCHIVE_ENABLED=false to disable local writes.
-      # Set SWIM_S3_UPLOAD_ENABLED=false for local-only operation.
+      # S3 uploads default to disabled in this local archive stack.
       - type: bind
         source: ${SWIM_LOCAL_ARCHIVE_HOST_PATH:?Set SWIM_LOCAL_ARCHIVE_HOST_PATH}
         target: /app/output
@@ -27,15 +49,28 @@ services:
         max-size: "100m"
         max-file: "3"
 
+  sfdps-consumer:
+    <<: *jumpstart-service
+    container_name: sfdps-consumer
+    env_file:
+      - ../jumpstart-latest/.env.sfdps
+    volumes:
+      - sfdps-logs:/app/log
+
+  tfms-consumer:
+    <<: *jumpstart-service
+    container_name: tfms-consumer
+    env_file:
+      - ../jumpstart-latest/.env.tfms
+    volumes:
+      - tfms-logs:/app/log
+
 volumes:
   sfdps-logs:
     name: sfdps-logs
-    external: true
   tfms-logs:
     name: tfms-logs
-    external: true
 
 networks:
   planequery:
-    external: true
     name: planequery
