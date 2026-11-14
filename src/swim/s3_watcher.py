@@ -1,21 +1,43 @@
 import os
 import time
 import threading
-import boto3
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
-s3_client = boto3.client("s3")
+from local_archive import archive_file
+
+s3_client = None
+
+
+def get_s3_client():
+    """Create the S3 client only when uploading is enabled."""
+    global s3_client
+    if s3_client is None:
+        import boto3
+
+        s3_client = boto3.client("s3")
+    return s3_client
 
 
 class GzFileHandler(FileSystemEventHandler):
-    """Watch for new .gz files and upload them to S3"""
+    """Archive new .gz files locally and optionally upload them to S3."""
     
-    def __init__(self, base_path: str, bucket: str, prefix: str = ""):
+    def __init__(
+        self,
+        base_path: str,
+        bucket: str,
+        prefix: str = "",
+        local_archive_path: str | Path | None = None,
+        s3_upload_enabled: bool = True,
+    ):
         self.base_path = Path(base_path)
         self.bucket = bucket
         self.prefix = prefix.strip("/")
+        self.local_archive_path = (
+            Path(local_archive_path) if local_archive_path is not None else None
+        )
+        self.s3_upload_enabled = s3_upload_enabled
         self.pending_files = set()  # Track files we've seen but haven't uploaded
         self.lock = threading.Lock()
     
@@ -34,9 +56,19 @@ class GzFileHandler(FileSystemEventHandler):
         
         # Wait a moment for the file to be fully written
         self._wait_for_file_complete(file_path)
+
+        # Keep a durable local copy before the producer's rolling log can delete it.
+        if self.local_archive_path is not None:
+            local_path = archive_file(
+                file_path=file_path,
+                base_path=self.base_path,
+                archive_path=self.local_archive_path,
+                prefix=self.prefix,
+            )
+            print(f"Archived {file_path} -> {local_path}")
         
-        # Upload to S3
-        self._upload_to_s3(file_path)
+        if self.s3_upload_enabled:
+            self._upload_to_s3(file_path)
         
         with self.lock:
             self.pending_files.discard(file_path)
@@ -94,7 +126,7 @@ class GzFileHandler(FileSystemEventHandler):
         print(f"Uploading {file_path} -> s3://{self.bucket}/{s3_key}")
         
         try:
-            s3_client.upload_file(
+            get_s3_client().upload_file(
                 str(file_path),
                 self.bucket,
                 s3_key,
@@ -110,9 +142,21 @@ class GzFileHandler(FileSystemEventHandler):
             print("FALLING BEHIND - files are being deleted faster than we can upload them")
             os._exit(1)
             
-def start_s3_uploader(log_path, bucket, prefix):
-    """Start watching for new .gz files and uploading to S3"""
-    handler = GzFileHandler(log_path, bucket, prefix)
+def start_s3_uploader(
+    log_path,
+    bucket,
+    prefix,
+    local_archive_path=None,
+    s3_upload_enabled=True,
+):
+    """Watch for new .gz files and write them to configured destinations."""
+    handler = GzFileHandler(
+        log_path,
+        bucket,
+        prefix,
+        local_archive_path,
+        s3_upload_enabled,
+    )
     observer = Observer()
     observer.schedule(handler, log_path, recursive=True)
     observer.start()

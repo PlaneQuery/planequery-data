@@ -2,6 +2,8 @@ import os, time, queue, threading
 print(os.environ["ENVIRONMENT"])
 import os
 
+from local_archive import enabled_from_env, local_archive_path_from_env
+
 if os.environ["ENVIRONMENT"] == "production":
     SWIM_SFDPS_PATH = "/app/sfdps"
     SWIM_TFMS_PATH = "/app/tfms"
@@ -75,17 +77,31 @@ def process(xml_doc: str):
 if os.environ["ENVIRONMENT"] == "production":
     from s3_watcher import start_s3_uploader
     print("Running in production mode")
-    # Start S3 uploader to watch for .gz files and upload them (SFDPS)
+    local_archive_path = local_archive_path_from_env()
+    s3_upload_enabled = enabled_from_env("SWIM_S3_UPLOAD_ENABLED")
+    if local_archive_path is None:
+        print("Permanent local SWIM archiving is disabled")
+    else:
+        print(f"Permanent local SWIM archive: {local_archive_path}")
+    if s3_upload_enabled:
+        print("SWIM S3 uploading is enabled")
+    else:
+        print("SWIM S3 uploading is disabled")
+    # Watch for rolled SFDPS logs and write them to the enabled destinations.
     s3_observer_sfdps = start_s3_uploader(
         log_path=SWIM_SFDPS_PATH,
         bucket="planequery-swim-logs-prod",
-        prefix="sfdps-logs"
+        prefix="sfdps-logs",
+        local_archive_path=local_archive_path,
+        s3_upload_enabled=s3_upload_enabled,
     )
-    # Start S3 uploader for TFMS logs
+    # Watch for rolled TFMS logs and write them to the enabled destinations.
     s3_observer_tfms = start_s3_uploader(
         log_path=SWIM_TFMS_PATH,
         bucket="planequery-swim-logs-prod",
-        prefix="tfms-logs"
+        prefix="tfms-logs",
+        local_archive_path=local_archive_path,
+        s3_upload_enabled=s3_upload_enabled,
     )
 
 q = queue.Queue(maxsize=100_000)  # tune for memory
