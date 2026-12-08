@@ -1,4 +1,5 @@
 import io
+import socket
 import sys
 import tarfile
 import threading
@@ -72,6 +73,71 @@ def test_download_asset_requires_content_length(monkeypatch, tmp_path):
 
     assert not download.download_asset("https://example.test/release", destination)
     assert not destination.exists()
+
+
+def test_download_asset_recovers_after_repeated_dns_failures(monkeypatch, tmp_path):
+    destination = tmp_path / "release.tar.aa"
+    body = b"complete release asset"
+    attempts = []
+    delays = []
+
+    def urlopen(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) <= 3:
+            raise download.urllib.error.URLError(
+                socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+            )
+        return FakeResponse(body, content_length=len(body))
+
+    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(download.time, "sleep", delays.append)
+
+    assert download.download_asset("https://example.test/release", destination)
+    assert destination.read_bytes() == body
+    assert len(attempts) == 4
+    assert delays == [15, 30, 60]
+
+
+def test_download_asset_network_retries_are_bounded(monkeypatch, tmp_path):
+    destination = tmp_path / "release.tar.aa"
+    attempts = []
+    delays = []
+
+    def urlopen(*args, **kwargs):
+        attempts.append(1)
+        raise download.urllib.error.URLError(
+            socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        )
+
+    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(download.time, "sleep", delays.append)
+
+    assert not download.download_asset("https://example.test/release", destination)
+    assert len(attempts) == 8
+    assert delays == [15, 30, 60, 120, 120, 120, 120]
+    assert not destination.exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_download_asset_does_not_retry_permanent_http_errors(monkeypatch, tmp_path, status):
+    attempts = []
+
+    def urlopen(*args, **kwargs):
+        attempts.append(1)
+        raise download.urllib.error.HTTPError(
+            "https://example.test/release", status, "permanent failure", {}, None
+        )
+
+    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(download.time, "sleep", lambda _: pytest.fail("Must not retry"))
+
+    if status == 404:
+        with pytest.raises(Exception, match="Asset not found"):
+            download.download_asset("https://example.test/release", tmp_path / "release.tar.aa")
+    else:
+        assert not download.download_asset("https://example.test/release", tmp_path / "release.tar.aa")
+    assert len(attempts) == 1
 
 
 def test_release_download_slots_limit_concurrency(monkeypatch, tmp_path):
@@ -164,6 +230,40 @@ def test_extract_split_archive_rejects_partial_output(tmp_path):
     assert not list(tmp_path.glob(".extract.extract-*"))
 
 
+def test_extract_split_archive_reads_trailing_padding(tmp_path):
+    parts, _ = _write_split_tar(tmp_path)
+    with parts[-1].open("ab") as stream:
+        stream.write(b"\0" * (1024 * 1024))
+    extract_dir = tmp_path / "extract"
+
+    assert download.extract_split_archive(parts, extract_dir)
+    assert (extract_dir / "second.bin").read_bytes() == b"x" * (1024 * 1024)
+    assert (extract_dir / download.EXTRACTION_COMPLETE_MARKER).is_file()
+
+
+def test_extract_keeps_independent_split_archives_together(tmp_path):
+    parts, _ = _write_split_tar(tmp_path)
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other_parts, _ = _write_split_tar(other_dir)
+    other_parts = [part.rename(tmp_path / f"other.tar.{part.suffix[1:]}") for part in other_parts]
+    # Give each archive distinct members so stopping after the first is caught.
+    with tarfile.open(tmp_path / "release.tar", "w") as archive:
+        member = tarfile.TarInfo("release/extra.txt")
+        member.size = 5
+        archive.addfile(member, io.BytesIO(b"extra"))
+    contents = (tmp_path / "release.tar").read_bytes()
+    split_at = len(contents) // 2
+    parts[0].write_bytes(contents[:split_at])
+    parts[1].write_bytes(contents[split_at:])
+    extract_dir = tmp_path / "extract"
+
+    assert download.extract_split_archive([*reversed(parts), *other_parts], extract_dir)
+    assert (extract_dir / "extra.txt").read_text() == "extra"
+    assert (extract_dir / "first.txt").read_text() == "first"
+    assert (extract_dir / "second.bin").read_bytes() == b"x" * (1024 * 1024)
+
+
 def test_extract_prefers_split_parts_over_standalone_tar(tmp_path, capsys):
     parts, _ = _write_split_tar(tmp_path)
     archive = tmp_path / "release.tar"
@@ -253,6 +353,16 @@ def test_concurrent_day_conversion_runs_once(monkeypatch, tmp_path):
     assert calls == ["v2024.03.22"]
 
 
+def test_corrupt_october_release_is_skipped_before_conversion(monkeypatch, capsys):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Known corrupt release must not be downloaded or converted")
+
+    monkeypatch.setattr(download, "process_version_date", unexpected)
+
+    assert download.create_parquet_for_day(date(2025, 10, 15)) is None
+    assert "Skipping 2025-10-15" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("failure", ["missing_release", "download", "extraction"])
 def test_release_failure_identifies_stage(monkeypatch, tmp_path, failure):
     monkeypatch.setattr(download, "RELEASES_DIR", tmp_path / "releases")
@@ -264,7 +374,7 @@ def test_release_failure_identifies_stage(monkeypatch, tmp_path, failure):
         lambda version: [] if failure == "missing_release" else [url],
     )
     monkeypatch.setattr(download, "download_asset", lambda *args: failure != "download")
-    monkeypatch.setattr(download, "extract_split_archive", lambda *args: False)
+    monkeypatch.setattr(download, "extract_split_archive", lambda *args, **kwargs: False)
 
     messages = {
         "missing_release": "No adsblol production releases found for v2024.03.22",
@@ -275,3 +385,29 @@ def test_release_failure_identifies_stage(monkeypatch, tmp_path, failure):
         download.download_and_extract("v2024.03.22")
     if failure == "download":
         assert url in str(exc.value)
+
+
+@pytest.mark.parametrize("invalid_archive", [False, True])
+def test_release_extraction_failure_preserves_tar_error(monkeypatch, tmp_path, invalid_archive):
+    monkeypatch.setattr(download, "RELEASES_DIR", tmp_path / "releases")
+    monkeypatch.setattr(download, "EXTRACT_DIR", tmp_path / "extract")
+    monkeypatch.setattr(download, "LOCKS_DIR", tmp_path / "locks")
+    parts, data_offset = _write_split_tar(tmp_path)
+    contents = b"".join(part.read_bytes() for part in parts)
+    contents = b"invalid archive" * 100_000 if invalid_archive else contents[:data_offset + 100]
+    url = "https://example.test/v2025.10.15.tar.aa"
+    monkeypatch.setattr(download, "fetch_release_urls", lambda version: [url])
+
+    def download_asset(url, path):
+        path.write_bytes(contents)
+        return True
+
+    monkeypatch.setattr(download, "download_asset", download_asset)
+
+    with pytest.raises(RuntimeError, match="Failed to extract adsblol archives for v2025.10.15") as exc:
+        download.download_and_extract("v2025.10.15")
+
+    assert "tar exited 2:" in str(exc.value)
+    assert "cat exited -13" not in str(exc.value)
+    assert not download._extract_dir("v2025.10.15").exists()
+    assert not list(download._extract_dir("v2025.10.15").parent.glob(".day=15.extract-*"))

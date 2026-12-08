@@ -282,7 +282,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Process at most --workers days per batch and remove ADS-B release "
             "archives, extracted traces, and canonical ADS-B Parquet created "
             "by this invocation after their last required batch. Existing "
-            "cached data and the generated flight Parquet are preserved."
+            "cached data and the generated flight Parquet are preserved. "
+            "Remaining ADS-B artifacts are kept if processing fails."
         ),
     )
     return parser.parse_args(argv)
@@ -363,7 +364,15 @@ def main(argv: Sequence[str] | None = None) -> None:
                 source,
                 **kwargs,
             )
-    finally:
+    except BaseException:
+        if args.no_save_adsb_downloads:
+            print(
+                "Processing failed or was interrupted; preserving remaining "
+                "ADS-B artifacts for retry.",
+                flush=True,
+            )
+        raise
+    else:
         if args.no_save_adsb_downloads:
             _remove_new_downloaded_adsb_paths(
                 downloaded_paths,

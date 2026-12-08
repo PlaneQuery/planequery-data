@@ -178,8 +178,9 @@ def download_asset(asset_url: str, file_path: str | Path, expected_size: int | N
     file_path = Path(file_path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
-    max_retries = 2
-    retry_delay = 30
+    max_retries = 8
+    initial_retry_delay = 15
+    max_retry_delay = 120
     timeout_seconds = 140
 
     for attempt in range(1, max_retries + 1):
@@ -253,46 +254,41 @@ def download_asset(asset_url: str, file_path: str | Path, expected_size: int | N
             if e.code == 404:
                 print(f"404 Not Found: {asset_url}")
                 raise Exception(f"Asset not found (404): {asset_url}")
-            else:
-                print(f"HTTP error occurred (attempt {attempt}/{max_retries}): {e.code} {e.reason}")
-                if attempt < max_retries:
-                    print(f"Waiting {retry_delay} seconds before retry")
-                    time.sleep(retry_delay)
-                else:
-                    return False
+            print(f"HTTP error occurred (attempt {attempt}/{max_retries}): {e.code} {e.reason}")
+            if 400 <= e.code < 500 and e.code not in (408, 429):
+                return False
         except urllib.error.URLError as e:
             print(f"URL/Timeout error (attempt {attempt}/{max_retries}): {e}")
-            if attempt < max_retries:
-                print(f"Waiting {retry_delay} seconds before retry")
-                time.sleep(retry_delay)
-            else:
-                return False
         except Exception as e:
             print(f"An error occurred (attempt {attempt}/{max_retries}): {e}")
-            if attempt < max_retries:
-                print(f"Waiting {retry_delay} seconds before retry")
-                time.sleep(retry_delay)
-            else:
-                return False
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
 
+        if attempt < max_retries:
+            retry_delay = min(initial_retry_delay * 2 ** (attempt - 1), max_retry_delay)
+            print(f"Waiting {retry_delay} seconds before retry", flush=True)
+            time.sleep(retry_delay)
+
     return False
 
 
-def extract_split_archive(file_paths: list[str | Path], extract_dir: str | Path) -> bool:
-    """Strictly extract split tar parts into an atomically published directory."""
+def extract_split_archive(
+    file_paths: list[str | Path],
+    extract_dir: str | Path,
+    *,
+    raise_on_error: bool = False,
+) -> bool:
+    """Atomically extract tar parts, optionally raising with extraction diagnostics."""
     def sort_key(path: str):
         base = os.path.basename(path)
-        parts = base.rsplit('.', maxsplit=1)
-        if len(parts) == 2:
-            suffix = parts[1]
+        match = re.fullmatch(r"(.+\.tar)\.([a-zA-Z]+|\d+)", base)
+        if match:
+            archive, suffix = match.groups()
             if suffix.isdigit():
-                return (0, int(suffix))
-            if re.fullmatch(r'[a-zA-Z]+', suffix):
-                return (1, suffix)
-        return (2, base)
+                return (archive, 0, int(suffix))
+            return (archive, 1, suffix)
+        return (base, 2, "")
     
     file_paths = [Path(path) for path in sorted(file_paths, key=sort_key)]
     extract_dir = Path(extract_dir)
@@ -332,7 +328,12 @@ def extract_split_archive(file_paths: list[str | Path], extract_dir: str | Path)
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE
         )
-        tar_cmd = ["tar", "xf", "-", "-C", str(staging_dir), "--strip-components=1"]
+        # Read through end-of-archive padding so cat can finish without SIGPIPE.
+        # This also permits successive archives while keeping each one's parts together.
+        tar_cmd = [
+            "tar", "xf", "-", "-C", str(staging_dir),
+            "--strip-components=1", "--ignore-zeros",
+        ]
         result = subprocess.run(
             tar_cmd,
             stdin=cat_proc.stdout,
@@ -341,17 +342,18 @@ def extract_split_archive(file_paths: list[str | Path], extract_dir: str | Path)
         )
         if cat_proc.stdout is not None:
             cat_proc.stdout.close()
-        cat_stderr = cat_proc.stderr.read().decode() if cat_proc.stderr else ""
+        cat_stderr = cat_proc.stderr.read().decode(errors="replace") if cat_proc.stderr else ""
         cat_proc.wait()
         
         if cat_stderr:
             print(f"cat stderr: {cat_stderr}")
 
-        tar_stderr = result.stderr.decode() if result.stderr else ""
-        if cat_proc.returncode != 0:
-            raise RuntimeError(f"cat exited {cat_proc.returncode}: {cat_stderr.strip()}")
+        tar_stderr = result.stderr.decode(errors="replace") if result.stderr else ""
+        # A tar error may also break cat's pipe; preserve the actual extraction error.
         if result.returncode != 0:
             raise RuntimeError(f"tar exited {result.returncode}: {tar_stderr.strip()}")
+        if cat_proc.returncode != 0:
+            raise RuntimeError(f"cat exited {cat_proc.returncode}: {cat_stderr.strip()}")
         if not any(path.is_file() for path in staging_dir.rglob("*")):
             raise RuntimeError("archive contained no files")
 
@@ -379,7 +381,9 @@ def extract_split_archive(file_paths: list[str | Path], extract_dir: str | Path)
 
         return True
     except Exception as e:
-        print(f"Failed to extract split archive: {e}")
+        print(f"Failed to extract split archive: {e}", flush=True)
+        if raise_on_error:
+            raise RuntimeError(f"Failed to extract split archive: {e}") from e
         return False
     finally:
         if cat_proc is not None and cat_proc.poll() is None:
@@ -443,12 +447,16 @@ def _download_and_extract_locked(version_date: str) -> str | None:
                 )
             downloaded_files.append(str(file_path))
 
-    if extract_split_archive(downloaded_files, str(extract_dir)):
-        return str(extract_dir)
-    raise RuntimeError(
+    failure_message = (
         f"Failed to extract adsblol archives for {version_date} into {extract_dir}: "
-        f"{downloaded_files}. See extraction output for the tar error."
+        f"{downloaded_files}."
     )
+    try:
+        if extract_split_archive(downloaded_files, str(extract_dir), raise_on_error=True):
+            return str(extract_dir)
+    except RuntimeError as e:
+        raise RuntimeError(f"{failure_message}\n{e}") from e
+    raise RuntimeError(failure_message)
 
 
 def process_version_date(

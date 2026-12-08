@@ -1,5 +1,5 @@
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 
 import polars as pl
 import pytest
@@ -87,8 +87,9 @@ def test_verified_cli_always_uses_adsblol(monkeypatch, source_name, provider):
 
 @pytest.mark.parametrize("source_name", BATCHED_ALGORITHM_SOURCES)
 @pytest.mark.parametrize("workers", [1, 4])
+@pytest.mark.parametrize("bad_day", [date(2025, 10, 15), date(2026, 4, 30)])
 def test_range_skips_flights_requiring_bad_adsblol_day(
-    monkeypatch, tmp_path, capsys, source_name, workers
+    monkeypatch, tmp_path, capsys, source_name, workers, bad_day
 ):
     calls = []
     monkeypatch.setattr(
@@ -100,31 +101,33 @@ def test_range_skips_flights_requiring_bad_adsblol_day(
     )
 
     cli.write_flights_range(
-        date(2026, 4, 29), date(2026, 5, 3),
+        bad_day - timedelta(days=1), bad_day + timedelta(days=3),
         cli.FLIGHT_SOURCES_BY_NAME[source_name], workers=workers,
     )
 
-    assert calls == [date(2026, 5, 2)]
+    assert calls == [bad_day + timedelta(days=2)]
     output = capsys.readouterr().out
     assert output.count("[SKIP]") == 3
-    assert "requires known bad adsblol day(s): 2026-04-30" in output
+    assert f"requires known bad adsblol day(s): {bad_day}" in output
 
 
-def test_range_with_only_bad_days_does_not_start_pool(monkeypatch):
+@pytest.mark.parametrize("bad_day", [date(2025, 10, 15), date(2026, 4, 30)])
+def test_range_with_only_bad_days_does_not_start_pool(monkeypatch, bad_day):
     def unexpected(*args, **kwargs):
         pytest.fail("Skipped range must not start workers or write flights")
 
     monkeypatch.setattr(cli, "ProcessPoolExecutor", unexpected)
     monkeypatch.setattr(cli, "_write_flights_day", unexpected)
     cli.write_flights_range(
-        date(2026, 4, 29), date(2026, 5, 2),
+        bad_day - timedelta(days=1), bad_day + timedelta(days=2),
         cli.ALGORITHM_NN_SOURCE, workers=4,
     )
 
 
 @pytest.mark.parametrize("source_name", BATCHED_ALGORITHM_SOURCES)
+@pytest.mark.parametrize("bad_day", [date(2025, 10, 15), date(2026, 4, 30)])
 def test_target_day_range_skips_only_bad_target_days(
-    monkeypatch, tmp_path, capsys, source_name
+    monkeypatch, tmp_path, capsys, source_name, bad_day
 ):
     calls = []
     monkeypatch.setattr(
@@ -137,13 +140,13 @@ def test_target_day_range_skips_only_bad_target_days(
     source = replace(cli.FLIGHT_SOURCES_BY_NAME[source_name], target_day_adsb=True)
 
     cli.write_flights_range(
-        date(2026, 4, 29), date(2026, 5, 3), source, workers=1,
+        bad_day - timedelta(days=1), bad_day + timedelta(days=3), source, workers=1,
     )
 
-    assert calls == [date(2026, 4, 29), date(2026, 5, 1), date(2026, 5, 2)]
+    assert calls == [bad_day + timedelta(days=offset) for offset in (-1, 1, 2)]
     output = capsys.readouterr().out
     assert output.count("[SKIP]") == 1
-    assert "requires known bad adsblol day(s): 2026-04-30" in output
+    assert f"requires known bad adsblol day(s): {bad_day}" in output
 
 
 @pytest.mark.parametrize(
@@ -590,7 +593,9 @@ def test_no_save_cleans_between_batches_and_preserves_shared_inputs(
     assert len(calls) >= 2
     assert (existing / "data.parquet").exists()
     assert output.exists()
-    assert all(not path.exists() for path in created if path != existing)
+    retained = set(cli._downloaded_adsb_paths(provider, sorted(previous_inputs))) if fail else set()
+    for path in created:
+        assert path.exists() == (path == existing or path in retained)
 
 
 @pytest.mark.parametrize("source_name", BATCHED_ALGORITHM_SOURCES)
