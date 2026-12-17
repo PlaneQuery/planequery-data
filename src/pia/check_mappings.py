@@ -1,126 +1,114 @@
+"""Independent checks on proposed flight mappings, including missing anchors."""
+
+from collections import defaultdict
+from itertools import pairwise
+
 from flights.flight_type import Flight, FlightIndex
+from pia.history import canonical_icao
 
 
-def flight_overlaps(
-    flight_a,
-    flight_b,
-) -> bool:
-    """Return True if the two flights overlap in time."""
-    return not (
-        flight_a.landing_time <= flight_b.takeoff_time
-        or flight_b.landing_time <= flight_a.takeoff_time
+def flight_overlaps(flight_a: Flight, flight_b: Flight) -> bool:
+    """Treat equal landing and takeoff times as a legal boundary."""
+    return max(flight_a.takeoff_time, flight_b.takeoff_time) < min(
+        flight_a.landing_time, flight_b.landing_time
     )
 
-def icao_mapping_from_flight_mapping(mapping: dict[Flight, str]) -> dict[str, str]:
-    '''pia icao: real icao'''
-    return {flight.icao: real_icao for flight, real_icao in mapping.items()}
 
-def real_icao_to_pia_icaos_from_flight_mapping(mapping: dict[Flight, str]) -> dict[str, set[str]]:
-    '''real icao: set of pia icaos'''
-    real_icao_to_pia_icaos: dict[str, set[str]] = dict()
-    for flight, icao in mapping.items():
-        if flight.pia:
-            real_icao_to_pia_icaos.setdefault(icao, set()).add(flight.icao)
-    return real_icao_to_pia_icaos
+def same_airport(a: Flight, b: Flight) -> bool:
+    if a.landing_airport_id is not None and b.takeoff_airport_id is not None:
+        return a.landing_airport_id == b.takeoff_airport_id
+    ident = (a.landing_airport_ident or "").strip().upper()
+    return bool(ident) and ident == (b.takeoff_airport_ident or "").strip().upper()
+
+
+def icao_mapping_from_flight_mapping(mapping: dict[Flight, str]) -> dict[str, str]:
+    result = {}
+    for flight, real in mapping.items():
+        alias, real = canonical_icao(flight.icao), canonical_icao(real)
+        if result.setdefault(alias, real) != real:
+            raise ValueError(f"Conflicting assignments for {flight.icao}")
+    return result
+
+
+def real_icao_to_pia_icaos_from_flight_mapping(
+    mapping: dict[Flight, str],
+) -> dict[str, set[str]]:
+    groups: dict[str, set[str]] = {}
+    for alias, real in icao_mapping_from_flight_mapping(mapping).items():
+        if alias != real:
+            groups.setdefault(real, set()).add(alias)
+    return groups
+
+
+def _joined_histories(index: FlightIndex, groups: dict[str, set[str]]):
+    # A registration can identify an ordinary aircraft with no recorded flights.
+    relevant = set(groups).union(*groups.values())
+    observed = defaultdict(list)
+    for code, history in index.flights_by_icao.items():
+        code = canonical_icao(code)
+        if code in relevant:
+            observed[code].extend(history)
+    for real, aliases in groups.items():
+        flights = sorted(
+            (f for code in (real, *aliases) for f in observed[code]),
+            key=lambda f: (f.takeoff_time, f.icao),
+        )
+        yield real, aliases, flights
+
 
 def check_overlap_in_mappings(
-    flight_index: FlightIndex,
-    mapping: dict[Flight, str],
+    flight_index: FlightIndex, mapping: dict[Flight, str]
 ) -> set[str]:
-    """Find overlapping flights assigned to the same real aircraft."""
-    real_icao_to_pia_icaos: dict[str, set[str]] = dict()
-    failed_icaos = set()
-    for flight, icao in mapping.items():
-        if flight.pia:
-            real_icao_to_pia_icaos.setdefault(icao, set()).add(flight.icao)
+    """Check the original intervals before any cache deduplication."""
+    failed = set()
+    groups = real_icao_to_pia_icaos_from_flight_mapping(mapping)
+    for real, aliases, flights in _joined_histories(flight_index, groups):
+        intervals = (f for f in flights if f.takeoff_time < f.landing_time)
+        if any(flight_overlaps(a, b) for a, b in pairwise(intervals)):
+            failed.update({real, *aliases})
+    return failed
 
-    for real_icao, pia_icaos in real_icao_to_pia_icaos.items():
-        icaos = [real_icao] + list(pia_icaos)
-        flights = []
-        for icao in icaos:
-            flights.extend(flight_index.flights_by_icao[icao])
-        for i in range(len(flights)):
-            flight_a = flights[i]
-            other_flights = flights.copy()
-            other_flights.pop(i)
-            for flight_b in other_flights:
-                if flight_overlaps(flight_a, flight_b):
-                    print(
-                        f"Flights {flight_a.flight_id} and {flight_b.flight_id} "
-                        f"overlap in time but are assigned to the same real aircraft "
-                        f"{real_icao}"
-                    )
-                    failed_icaos.add(real_icao)
-                    failed_icaos.update(pia_icaos)
-    # Logic to populate overlaps goes here.
-    return failed_icaos
 
-def check_flights_are_continuous(flight_index: FlightIndex, mapping: dict[Flight, str]):
-    failed_icaos: set[str] = set()
-    icao_mapping = icao_mapping_from_flight_mapping(mapping)
-    # real icao -> pia icao
-    real_icao_to_pia_icaos: dict[str, set[str]] = dict()
-    for pia_icao, real_icao in icao_mapping.items():
-        real_icao_to_pia_icaos.setdefault(real_icao, set()).add(pia_icao)
-    for real_icao, pia_icaos in real_icao_to_pia_icaos.items():
-        icaos = [real_icao] + list(pia_icaos)
-        all_flights = []
-        for icao in icaos:
-            flights = flight_index.flights_by_icao[icao]
-            all_flights.extend(flights)
-        all_flights.sort(key=lambda flight: flight.takeoff_time)
-        for i in range(len(all_flights) - 1):
-            flight_a = all_flights[i]
-            flight_b = all_flights[i + 1]
-            if flight_a.icao == flight_b.icao:
-                continue
-            if flight_a.landing_airport_id != flight_b.takeoff_airport_id:
-                print(
-                    f"Flights {flight_a.flight_id} and {flight_b.flight_id} "
-                    f"have a discontinuity in airports: "
-                    f"{flight_a.landing_airport_ident} -> {flight_b.takeoff_airport_ident} "
-                )
-                failed_icaos.add(real_icao)
-                failed_icaos.update(pia_icaos)
-    return failed_icaos
+def check_flights_are_continuous(
+    flight_index: FlightIndex, mapping: dict[Flight, str]
+) -> set[str]:
+    """Require airport continuity at every address change for a strict audit."""
+    failed = set()
+    groups = real_icao_to_pia_icaos_from_flight_mapping(mapping)
+    for real, aliases, flights in _joined_histories(flight_index, groups):
+        if any(
+            canonical_icao(a.icao) != canonical_icao(b.icao) and not same_airport(a, b)
+            for a, b in pairwise(flights)
+        ):
+            failed.update({real, *aliases})
+    return failed
 
-def remove_failed_icaos(real_icao_to_pia_icaos: dict[str, set[str]], failed_icaos: set[str]):
-    for failed_icao in failed_icaos:
-        if failed_icao in real_icao_to_pia_icaos:
-            del real_icao_to_pia_icaos[failed_icao]
-        for pia_icaos in real_icao_to_pia_icaos.values():
-            if failed_icao in pia_icaos:
-                pia_icaos.remove(failed_icao)
 
-# Need to make length of flights and number of transistions. 
-def stats_on_mappings(flight_index: FlightIndex, real_icao_to_pia_icaos):
-    real_icao_stats = {}
-    for real_icao, pia_icaos in real_icao_to_pia_icaos.items():
-        icaos = [real_icao] + list(pia_icaos)
-        all_flights = []
-        for icao in icaos:
-            flights = flight_index.flights_by_icao[icao]
-            all_flights.extend(flights)
-        all_flights.sort(key=lambda flight: flight.takeoff_time)
-        num_transitions = 0
-        for i in range(len(all_flights) - 1):
-            flight_a = all_flights[i]
-            flight_b = all_flights[i + 1]
-            if flight_a.icao == flight_b.icao:
-                continue
-            else:
-                num_transitions += 1
-        real_icao_stats[real_icao] = {
-            "num_transitions": num_transitions,
-            "num_flights": len(all_flights),
-        }
-    return real_icao_stats
-
-def check_mappings(
-    flight_index: FlightIndex,
-    mapping: dict[Flight, str],
+def remove_failed_icaos(
+    real_icao_to_pia_icaos: dict[str, set[str]], failed_icaos: set[str]
 ):
-    failed_icaos = check_overlap_in_mappings(flight_index, mapping)
-    failed_icaos.update(check_flights_are_continuous(flight_index, mapping))
-    print(failed_icaos)
-    return failed_icaos
+    for code in failed_icaos:
+        real_icao_to_pia_icaos.pop(code, None)
+    for aliases in real_icao_to_pia_icaos.values():
+        aliases.difference_update(failed_icaos)
+
+
+def stats_on_mappings(
+    flight_index: FlightIndex, real_icao_to_pia_icaos: dict[str, set[str]]
+):
+    return {
+        real: {
+            "num_transitions": sum(
+                canonical_icao(a.icao) != canonical_icao(b.icao)
+                for a, b in pairwise(flights)
+            ),
+            "num_flights": len(flights),
+        }
+        for real, _, flights in _joined_histories(flight_index, real_icao_to_pia_icaos)
+    }
+
+
+def check_mappings(flight_index: FlightIndex, mapping: dict[Flight, str]) -> set[str]:
+    return check_overlap_in_mappings(
+        flight_index, mapping
+    ) | check_flights_are_continuous(flight_index, mapping)

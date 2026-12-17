@@ -1,11 +1,14 @@
-from flights.flight_type import flights_df_to_flights
-import polars as pl
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
+
+import polars as pl
+
 from airports.models import Airport
 from airports.runtime import airport_catalog_for_date
 from flights.airport_reference import airport_from_reference
+from flights.flight_type import flights_df_to_flights
 from planequery_data.utils import haversine
 
 ADSB_MATCHING_COLUMNS = [
@@ -33,7 +36,6 @@ class _AdsbRow:
     ground_speed_kt: float | None = None
     baro_altitude_ft: int | None = None
 
-from bisect import bisect_left, bisect_right
 
 def closest_time_row_idx(adsb_rows, target_time, lte=True):
     times = [row.time for row in adsb_rows]
@@ -97,9 +99,7 @@ def adsb_row_is_dwelling_at_airport(
         return False
     if row.ground_speed_kt is not None and row.ground_speed_kt > MAX_DWELL_GROUND_SPEED_KT:
         return False
-    if row.baro_altitude_ft is not None and row.baro_altitude_ft > MAX_DWELL_BARO_ALTITUDE_FT:
-        return False
-    return True
+    return row.baro_altitude_ft is None or row.baro_altitude_ft <= MAX_DWELL_BARO_ALTITUDE_FT
 
 def adsb_rows_dwell_at_airport(
     adsb_rows: list[_AdsbRow],
@@ -241,11 +241,16 @@ def add_adsb_match_column(
             pl.Series("adsb_matched", [], dtype=pl.Boolean)
         )
 
-    match_by_icao = {}
-    for key, df_flights in df_flights_full.group_by("icao"):
-        icao = key[0]
-        df_adsb = df_adsb_full.filter(pl.col("icao") == icao).sort("time")
-        match_by_icao[icao] = flights_match_adsb(df_flights, df_adsb, start_dt)
+    # The PIA simulator can have millions of positions for a few thousand
+    # aircraft. Index the smaller flight table and group positions once.
+    flights_by_icao = df_flights_full.partition_by("icao", as_dict=True)
+    match_by_icao = dict.fromkeys(df_flights_full["icao"], False)
+    for key, df_adsb in df_adsb_full.group_by("icao"):
+        if key[0] is None or key not in flights_by_icao:
+            continue
+        match_by_icao[key[0]] = flights_match_adsb(
+            flights_by_icao[key], df_adsb.sort("time"), start_dt
+        )
 
     return df_flights_full.with_columns(
         pl.Series(

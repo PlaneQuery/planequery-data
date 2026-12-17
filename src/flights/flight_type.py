@@ -1,6 +1,7 @@
 from bisect import bisect_left
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
+from operator import attrgetter
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -249,8 +250,11 @@ def flights_df_to_flights(df: pl.DataFrame) -> list[Flight]:
     ]
 
 def flights_to_flights_df(flights: list[Flight]) -> pl.DataFrame:
-    df = pl.DataFrame([asdict(flight) for flight in flights], schema=FLIGHT_POLARS_SCHEMA)
-    return df.select(list(FLIGHT_POLARS_SCHEMA.keys()))
+    """Let Polars consume rows in chunks without a deep copy of every flight."""
+    project = attrgetter(*FLIGHT_POLARS_SCHEMA)
+    return pl.DataFrame(
+        (project(flight) for flight in flights), schema=FLIGHT_POLARS_SCHEMA, orient="row"
+    )
 
 def add_lat_lon_to_airport_columns(
     df: pl.DataFrame,

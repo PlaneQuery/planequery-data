@@ -1,7 +1,7 @@
-from datetime import date, datetime
 import json
 import pickle
 import re
+from datetime import UTC, date, datetime
 
 import polars as pl
 import pytest
@@ -9,16 +9,18 @@ import pytest
 from data_engineering.adsb.read_adsb import ADSBSource
 from data_engineering.filters import pia_or_american_ladd_icao
 from data_engineering.utils import OUTPUT_DIR
-from pia.ground_truth import get_ground_truth_mappings
-
 from flights.algorithm import AlgorithmNearestFlightSource
 from flights.flight_source import get_flights_range
-from flights.flight_type import FlightIndex, create_pia_evaluation_df, flights_df_to_flights, flights_to_flights_df
-from pia.resolver import build_candidates, check_candidate_mapping_paths, resolve_pia_mappings
+from flights.flight_type import (
+    create_pia_evaluation_df,
+    flights_df_to_flights,
+)
 from pia.evaluation.main import evaluation
-from pia.evaluation.pia_graph_0 import flights_0, flights_2, flights_3, test_mapping_dict_3, test_mapping_dict_0
-from pia.main import main
-from pia.evaluation.real_flights_0 import a039a2_flights
+from pia.ground_truth import get_ground_truth_mappings
+from pia.resolver import (
+    check_candidate_mapping_paths,
+    resolve_pia_mappings,
+)
 
 END_DATE = date(2026,8,24)
 
@@ -48,7 +50,7 @@ def test_simulator_flights_0():
     from pia.evaluation.simulator_flights import get_simulated_flights_0
 
     df_flights_sim, gold_mapping = get_simulated_flights_0()
-    mapping_dict, _ = resolve_pia_mappings(flights_df_to_flights(df_flights_sim))
+    mapping_dict, _, _ = resolve_pia_mappings(flights_df_to_flights(df_flights_sim))
     correct = 0
     total = 0
     for flight, real_icao in gold_mapping.items():
@@ -56,6 +58,7 @@ def test_simulator_flights_0():
             total += 1
             if mapping_dict[flight] == real_icao:
                 correct += 1
+    assert total, "No simulated flights resolved"
     print(f"Resolved accuracy: {correct}/{total} = {correct/total:.2%}")
 
 def test_real_flights_2(request):
@@ -196,16 +199,8 @@ def print_real_flight_stats(stats):
         f"= {stats['traceability_index']:.2%}"
     )
 
-def save_pia_mapping_audit(
-    flights,
-    gold_mapping,
-    mappings,
-    pia_to_real_icao,
-    run_dir,
-):
-    """Write the chronological per-flight PIA mapping audit for one test run."""
+def _mapping_audit_rows(flights, gold_mapping, mappings, pia_to_real_icao):
     real_icaos = set(pia_to_real_icao.values())
-    audit_rows = []
     for flight in flights:
         expected_icao = gold_mapping.get(flight)
         predicted_icao = mappings.get(flight)
@@ -218,7 +213,7 @@ def save_pia_mapping_audit(
         else:
             mapping_status = "incorrect"
 
-        audit_rows.append({
+        yield {
             "flight_id": flight.flight_id,
             "takeoff_time": flight.takeoff_time,
             "landing_time": flight.landing_time,
@@ -239,7 +234,18 @@ def save_pia_mapping_audit(
             "callsign": flight.callsign,
             "takeoff_airport_ident": flight.takeoff_airport_ident,
             "landing_airport_ident": flight.landing_airport_ident,
-        })
+        }
+
+
+def save_pia_mapping_audit(
+    flights,
+    gold_mapping,
+    mappings,
+    pia_to_real_icao,
+    run_dir,
+):
+    """Write the chronological per-flight PIA mapping audit for one test run."""
+    audit_rows = _mapping_audit_rows(flights, gold_mapping, mappings, pia_to_real_icao)
 
     output_path = run_dir / "pia_mapping_audit.parquet"
     audit_schema = {
@@ -289,7 +295,7 @@ def pia_tester(
         safe_label = re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip("-._")
         if not safe_label:
             raise ValueError("label must contain at least one letter or number")
-    current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
+    current_time = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
     run_name = f"test_pia_{safe_test_name}_{current_time}"
     if safe_label:
         run_name = f"{run_name}_{safe_label}"
@@ -312,14 +318,15 @@ def pia_tester(
         ADSBSource.ADSBLOL,
     )
     df_flights = make_pia_consistent(df_flights)
-    for pia_icao, real_icao in list(pia_to_real_icao.items()):
-        n_pia_flights = len(df_flights.filter(pl.col("icao") == pia_icao))
-        n_real_flights = len(df_flights.filter(pl.col("icao") == real_icao))
-        if n_pia_flights == 0 or n_real_flights == 0:
-            # print(f"Warning: No flights found for pia_icao {pia_icao} or real_icao {real_icao}")
-            pia_to_real_icao.pop(pia_icao) 
+    observed = set(df_flights["icao"].unique())
+    pia_to_real_icao = {
+        alias: real for alias, real in pia_to_real_icao.items()
+        if alias in observed and real in observed
+    }
     print(f"len(pia_to_real_icao): {len(pia_to_real_icao)}")
-    print(pia_to_real_icao)
+    if filter_known_mappings:
+        known = set(pia_to_real_icao) | set(pia_to_real_icao.values())
+        df_flights = df_flights.filter(~pl.col("icao").is_in(sorted(known)))
     if filter:
         df_flights = df_flights.filter(pl.col("icao").is_in(pia_to_real_icao.keys() | pia_to_real_icao.values()))
     else:
@@ -332,15 +339,8 @@ def pia_tester(
     total_icao_count = pia_icao_count + real_icao_count
     print(f"(Real), (PIA), Total ICAO counts in flights: ({real_icao_count}), ({pia_icao_count}), ({total_icao_count})")
     flights = flights_df_to_flights(df_flights)
-    flight_index = FlightIndex(flights, pia_location_radius_km)
-    # candidates = build_candidates(flight_index)
-    # check_candidate_path_is_possible(pia_to_real_icao, flight_index, candidates)
 
-    known_pia_mappings = pia_to_real_icao if filter_known_mappings else {}
-    mappings, df_margins, df_mapping_stats = resolve_pia_mappings(
-        flights,
-        known_pia_mappings=known_pia_mappings,
-    )
+    mappings, df_margins, df_mapping_stats = resolve_pia_mappings(flights)
     gold_mapping = {
         flight: pia_to_real_icao[flight.icao]
         for flight in flights
@@ -352,7 +352,7 @@ def pia_tester(
         if flight in gold_mapping
     }
     stats = evaluation(known_mappings, gold_mapping)
-    pia_icaos = {flight.icao for flight in flight_index.get_pia_flights()}
+    pia_icaos = {flight.icao for flight in flights if flight.pia}
     resolved_pia_icaos = {flight.icao for flight in mappings}
     resolved_observed_pia_icaos = pia_icaos & resolved_pia_icaos
     stats["observed_pia_icaos"] = len(pia_icaos)

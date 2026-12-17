@@ -1,24 +1,31 @@
-# get flights that fullfill constraints that can be put straight into resolve.
-# Also, get candiate icaos
+"""Public helpers for in-memory inputs and existing local flight caches."""
 
-from datetime import date, datetime, time
+from collections.abc import Iterable
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import polars as pl
 
-from data_engineering.adsb.read_adsb import ADSBSource
-from data_engineering.filters import pia_or_american_ladd_icao
-from flights.algorithm import AlgorithmNearestFlightSource
-from flights.flight_source import get_flights_range
-from flights.flight_type import flights_df_to_flights
-from pia.resolver import resolve_pia_mappings
+from flights.flight_type import (
+    Flight,
+    flights_df_to_flights,
+    with_flight_schema_columns,
+)
+from pia.history import canonical_flights
+from pia.local import batches, default_flight_root, flight_paths, prepare
+from pia.solver import IdentitySolver
 
-def keep_start_window_with_prior_anchor(df_flights: pl.DataFrame, start_date: date) -> pl.DataFrame:
+
+def keep_start_window_with_prior_anchor(
+    df_flights: pl.DataFrame, start_date: date
+) -> pl.DataFrame:
     start_datetime = datetime.combine(start_date, time.min)
     flight_key = ["icao", "takeoff_time"]
 
     flights_in_window = df_flights.filter(pl.col("landing_time") >= start_datetime)
     prior_anchor_flights = (
-        df_flights
-        .filter(
+        df_flights.filter(
             (pl.col("ladd"))
             & (~pl.col("pia"))
             & (pl.col("landing_time") <= start_datetime)
@@ -33,20 +40,35 @@ def keep_start_window_with_prior_anchor(df_flights: pl.DataFrame, start_date: da
         .sort(flight_key)
     )
 
-def run_pia_algorithm(df_flights):
-    '''
-    start_date inclusive
-    end_date exclusive
-    '''
-    flights = flights_df_to_flights(df_flights)
-    print("start resolver")
-    mappings, df_margins = resolve_pia_mappings(flights)
-    return mappings, df_margins
+
+def _run(
+    pia: pl.DataFrame, ordinary: Iterable[pl.DataFrame]
+) -> tuple[dict[Flight, str], pl.DataFrame]:
+    solver = IdentitySolver(pia)
+    for batch in ordinary:
+        solver.add_batch(batch)
+    decisions = solver.resolve()
+    chosen = dict(
+        decisions.filter("accepted").select("pia_icao", "predicted_icao").iter_rows()
+    )
+    selected = pia.filter(pl.col("icao").is_in(sorted(chosen)))
+    flights = flights_df_to_flights(with_flight_schema_columns(selected))
+    return {f: chosen[f.icao] for f in flights}, decisions
+
+
+def run_pia_algorithm(
+    df_flights: pl.DataFrame,
+) -> tuple[dict[Flight, str], pl.DataFrame]:
+    """Resolve an in-memory flight frame. A change in PIA flag cannot split an address."""
+    df_flights = canonical_flights(df_flights)
+    mask = pl.col("pia").fill_null(False).any().over("icao")
+    aliases = df_flights.filter(mask).with_columns(pl.lit(True).alias("pia"))
+    return _run(aliases, [df_flights.filter(~mask)])
+
 
 def fix_route_mismatches(df: pl.DataFrame) -> pl.DataFrame:
     return (
-        df
-        .with_row_index("_route_fix_row_nr")
+        df.with_row_index("_route_fix_row_nr")
         .sort(["icao", "takeoff_time"])
         .with_columns(
             pl.col("takeoff_airport_id")
@@ -56,7 +78,7 @@ def fix_route_mismatches(df: pl.DataFrame) -> pl.DataFrame:
             pl.col("takeoff_airport_ident")
             .shift(-1)
             .over("icao")
-            .alias("_next_takeoff_airport_ident")
+            .alias("_next_takeoff_airport_ident"),
         )
         .with_columns(
             pl.when(
@@ -72,26 +94,34 @@ def fix_route_mismatches(df: pl.DataFrame) -> pl.DataFrame:
             )
             .then(pl.col("_next_takeoff_airport_ident"))
             .otherwise(pl.col("landing_airport_ident"))
-            .alias("landing_airport_ident")
+            .alias("landing_airport_ident"),
         )
         .sort("_route_fix_row_nr")
-        .drop([
-            "_route_fix_row_nr",
-            "_next_takeoff_airport_id",
-            "_next_takeoff_airport_ident",
-        ])
+        .drop(
+            [
+                "_route_fix_row_nr",
+                "_next_takeoff_airport_id",
+                "_next_takeoff_airport_ident",
+            ]
+        )
     )
 
-def main(start_date, end_date):
-    df_flights = get_flights_range(
-        AlgorithmNearestFlightSource(),
-        start_date,
-        end_date,
-        ADSBSource.ADSBLOL,
+
+def main(
+    start_date: date, end_date: date, *, flight_root: Path | None = None
+) -> dict[Flight, str]:
+    """Use only local flight caches in [start_date, end_date). Never fill gaps."""
+    if start_date >= end_date:
+        raise ValueError("start_date must precede end_date")
+    files = flight_paths(
+        flight_root or default_flight_root(), start_date, end_date - timedelta(days=1)
     )
-    df_flights = df_flights.filter(pia_or_american_ladd_icao())
-    df_flights = df_flights.filter(pl.col("icao").str.len_chars() == 6)
-    mappings, _ = resolve_pia_mappings(flights_df_to_flights(df_flights))
-    return mappings
+    with TemporaryDirectory() as work:
+        prepared = Path(work) / "prepared"
+        prepare(files, prepared, set())
+        mappings, _ = _run(pl.read_parquet(prepared / "pia.parquet"), batches(prepared))
+        return mappings
+
+
 if __name__ == "__main__":
-    main(date(2025,5,15), date(2025,5,21))
+    main(date(2025, 5, 15), date(2025, 5, 21))

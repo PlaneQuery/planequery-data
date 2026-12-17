@@ -2,7 +2,6 @@ import re
 
 import polars as pl
 
-
 _N_NUMBER_BODY = (
     r"N(?:[1-9][0-9]{0,4}|"
     r"[1-9][0-9]{0,3}[A-HJ-NP-Z]|"
@@ -17,6 +16,7 @@ REGISTRATION_CALLSIGN_PATTERN = (
 
 _N_NUMBER_RE = re.compile(N_NUMBER_PATTERN)
 _REGISTRATION_CALLSIGN_RE = re.compile(REGISTRATION_CALLSIGN_PATTERN)
+_N_NUMBER_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 
 def is_valid_n_number(value: str | None) -> bool:
@@ -24,6 +24,40 @@ def is_valid_n_number(value: str | None) -> bool:
     if value is None:
         return False
     return _N_NUMBER_RE.fullmatch(value.strip().upper()) is not None
+
+
+def n_number_to_icao(value: str | None) -> str | None:
+    """Compute the ordinary US 24-bit allocation for a valid FAA N-number.
+
+    Return lowercase six-digit hex, or ``None`` for an invalid N-number. This
+    arithmetic identifies an allocation. It cannot establish registration
+    status, verify a transmitted callsign or decode a PIA address.
+
+    See tar1090's ``n_reg`` inverse allocation in
+    https://github.com/wiedehopf/tar1090/blob/master/html/registrations.js
+    Numeric-prefix blocks contain 601 possible zero-to-two-letter endings and
+    four-digit prefixes contain 25 zero-to-one-letter endings before digits.
+    """
+    if not is_valid_n_number(value):
+        return None
+    body = value.strip().upper()[1:]
+    digit_count = next(
+        (index for index, character in enumerate(body) if not character.isdigit()),
+        len(body),
+    )
+    digits, letters = body[:digit_count], body[digit_count:]
+    offset = (int(digits[0]) - 1) * 101711
+    for digit, block_size, endings in zip(
+        digits[1:], (10111, 951, 35, 1), (601, 601, 601, 25)
+    ):
+        offset += endings + int(digit) * block_size
+    if letters:
+        offset += 1 + _N_NUMBER_LETTERS.index(letters[0]) * (
+            25 if digit_count < 4 else 1
+        )
+        if len(letters) == 2:
+            offset += 1 + _N_NUMBER_LETTERS.index(letters[1])
+    return f"{0xA00001 + offset:06x}"
 
 
 def is_valid_n_number_expr(column: str) -> pl.Expr:

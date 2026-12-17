@@ -1,163 +1,152 @@
+"""Generate chronological candidates and resolve observed aircraft histories."""
+
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from itertools import pairwise
+
 import networkx as nx
 import polars as pl
-from datetime import date
-from airports.runtime import airport_catalog_for_date
-from data_engineering.adsb.read_adsb import ADSBSource
-from data_engineering.filters import pia_or_american_ladd_icao
-from flights.algorithm import AlgorithmNearestFlightSource
-from flights.airport_reference import airport_from_reference
-from flights.flight_source import get_flights_range
-from flights.flight_type import Flight, FlightIndex, flights_df_to_flights
-from pia.check_mappings import check_mappings
-from pia.graph import FlightLinkCandidate, create_graph_from_candidates, create_graph_from_selected_candidates
-from datetime import datetime
-import heapq
-from pia.solver import pia_icao_mapping_from_selected_candidates, resolve_links_with_margin
 
-def build_candidates(flight_index: FlightIndex) -> list[FlightLinkCandidate]:
-    # sorted by icao, time
-    # add scores to each edge. 
-    overlapping_pairs = find_overlapping_icao_pairs(flight_index)
-    candidates = []
-    for icao, flights in flight_index.flights_by_icao.items():
-        for i in range(len(flights)):
-            flight = flights[i]
-            if i < len(flights) - 1:
-                next_flight = flights[i + 1]
-                score = edge_score(flight, next_flight)
-                candidate = FlightLinkCandidate(
-                    flight.flight_id,
-                    next_flight.flight_id,
-                    score = score
-                )
-                candidates.append(candidate)
-            else:
-                next_flight = None
-            assert flight.last_lon is not None # TODO: Fix this in type
-            assert flight.last_lat is not None
-
-            if i != len(flights) - 1 and next_flight is not None:
-                before_time = next_flight.takeoff_time
-            else:
-                before_time = None
-            pia_flights = flight_index.pia_flights_after(
-                flight.landing_time,
-                flight.landing_airport_id,
-                before_time=before_time,
-            )
-            for pia_flight in pia_flights:
-                icao_pair = tuple(sorted((icao, pia_flight.icao)))
-                if pia_flight.category != flight.category:
-                    continue
-                if icao_pair in overlapping_pairs:
-                    continue
-                score = edge_score(flight, pia_flight)
-                candidate = FlightLinkCandidate(
-                    flight.flight_id,
-                    pia_flight.flight_id,
-                    score = score
-                )
-                candidates.append(candidate)
-            if flight.pia:
-                ladd_flights = flight_index.ladd_flights_after(
-                    flight.landing_time,
-                    flight.landing_airport_id,
-                    before_time=before_time,
-                )
-                for ladd_flight in ladd_flights:
-                    icao_pair = tuple(sorted((icao, ladd_flight.icao)))
-                    if icao_pair in overlapping_pairs:
-                        continue
-                    if ladd_flight.category != flight.category:
-                        continue
-                    score = edge_score(flight, ladd_flight)
-                    candidate = FlightLinkCandidate(
-                        flight.flight_id,
-                        ladd_flight.flight_id,
-                        score = score
-                    )
-                    candidates.append(candidate)
+from flights.flight_type import Flight, FlightIndex
+from pia.check_mappings import icao_mapping_from_flight_mapping, same_airport
+from pia.equipment import Profile
+from pia.graph import FlightLinkCandidate, create_graph_from_candidates
+from pia.history import canonical_icao
+from pia.solver import IdentitySolver, Policy
 
 
-    return candidates
+def _keys(airport_id, ident):
+    if airport_id is not None:
+        yield airport_id
+    if ident and ident.strip():
+        yield ident.strip().upper()
 
-def find_overlapping_icao_pairs(flight_index: FlightIndex) -> set[tuple[str, str]]:
-    """Return ICAO pairs whose flight histories overlap in time.
-
-    Flights are processed with a sweep line, so the work is proportional to
-    the number of flights that are simultaneously active rather than to every
-    possible pair of flights. Real-to-real pairs do not need constraints
-    because distinct real ICAOs already have distinct fixed solver labels.
-    """
-    pia_icaos = {flight.icao for flight in flight_index.get_pia_flights()}
-    flights = sorted(
-        (
-            flight
-            for icao_flights in flight_index.flights_by_icao.values()
-            for flight in icao_flights
-        ),
-        key=lambda flight: flight.takeoff_time,
-    )
-
-    active_heap: list[tuple[datetime, str]] = []
-    active_flights: dict[str, Flight] = {}
-    overlapping_pairs: set[tuple[str,str]] = set()
-
-    for flight in flights:
-        while active_heap and active_heap[0][0] <= flight.takeoff_time:
-            _, finished_flight_id = heapq.heappop(active_heap)
-            active_flights.pop(finished_flight_id, None)
-
-        for active_flight in active_flights.values():
-            if active_flight.icao == flight.icao:
-                continue
-            if (
-                active_flight.icao not in pia_icaos
-                and flight.icao not in pia_icaos
-            ):
-                continue
-            overlapping_pairs.add(
-                tuple(sorted((active_flight.icao, flight.icao)))
-            )
-
-        active_flights[flight.flight_id] = flight
-        heapq.heappush(
-            active_heap,
-            (flight.landing_time, flight.flight_id),
-        )
-    print(f"Found {len(overlapping_pairs)} overlapping ICAO pairs.")
-    return overlapping_pairs
 
 def edge_score(a: Flight, b: Flight) -> int:
-    score = 0
-
-    a_catalog = airport_catalog_for_date(a.takeoff_time.date())
-    a_takeoff_airport = airport_from_reference(
-        a_catalog,
-        a.takeoff_airport_id,
-    )
-    a_landing_airport = airport_from_reference(
-        a_catalog,
-        a.landing_airport_id,
-    )
-    if a.icao == b.icao:
-        score += 2000
-
-    if a.landing_airport_id == b.takeoff_airport_id:
+    """Favor close switches and penalize breaking an already continuous leg."""
+    gap_hours = (b.takeoff_time - a.landing_time).total_seconds() / 3600
+    score = round(750 / (1 + max(0.0, gap_hours) / 24))
+    if same_airport(a, b):
         score += 1500
-    if (
-        a_takeoff_airport is not None
-        and a_landing_airport is not None
-        and a_takeoff_airport.is_in_us_faa_airspace
-        and not a_landing_airport.is_in_us_faa_airspace
-    ):
-        if a.icao == b.icao:
-            score += 2000
-    if a.callsign and b.callsign and a.callsign == b.callsign:
+    if a.icao == b.icao:
+        score += 500
+    if a.callsign and a.callsign == b.callsign:
         score += 250
-
-    score = max(-2000, min(score, 6000))
     return score
+
+
+def build_candidates(flight_index: FlightIndex) -> list[FlightLinkCandidate]:
+    """Index the smaller PIA side by both airport and time.
+
+    Search both directions of every history gap, bounded by the adjacent
+    observations on *both* ICAOs. A missing airport is never a match.
+    """
+    departures, arrivals = defaultdict(list), defaultdict(list)
+    previous, following = {}, {}
+    edges = {}
+
+    def add(a, b):
+        if (
+            a.takeoff_time <= a.landing_time <= b.takeoff_time <= b.landing_time
+            and a.takeoff_time < b.takeoff_time
+        ):
+            key = a.flight_id, b.flight_id
+            edges[key] = FlightLinkCandidate(*key, edge_score(a, b))
+
+    for flights in flight_index.flights_by_icao.values():
+        for a, b in pairwise(flights):
+            add(a, b)
+            if a.pia:
+                following[id(a)] = b.takeoff_time
+            if b.pia:
+                previous[id(b)] = a.landing_time
+
+    for f in flight_index.get_pia_flights():
+        for key in _keys(f.takeoff_airport_id, f.takeoff_airport_ident):
+            departures[key].append(f)
+        for key in _keys(f.landing_airport_id, f.landing_airport_ident):
+            arrivals[key].append(f)
+    for flights in arrivals.values():
+        flights.sort(key=lambda f: f.landing_time)
+
+    overlap = find_overlapping_icao_pairs(flight_index)
+
+    def switch(a, b):
+        if a.icao == b.icao or not same_airport(a, b):
+            return
+        if a.category not in (None, "", "A0") and b.category not in (
+            None,
+            "",
+            "A0",
+            a.category,
+        ):
+            return
+        if tuple(sorted((a.icao, b.icao))) not in overlap:
+            add(a, b)
+
+    for flights in flight_index.flights_by_icao.values():
+        for i, f in enumerate(flights):
+            for key in _keys(f.landing_airport_id, f.landing_airport_ident):
+                entries = departures.get(key, ())
+                start = bisect_left(
+                    entries, f.landing_time, key=lambda g: g.takeoff_time
+                )
+                for k in range(start, len(entries)):
+                    g = entries[k]
+                    if i + 1 < len(flights):
+                        limit = flights[i + 1].takeoff_time
+                        if g.takeoff_time >= limit:
+                            break
+                        if g.landing_time > limit:
+                            continue
+                    if id(g) not in previous or previous[id(g)] <= f.takeoff_time:
+                        switch(f, g)
+            if f.pia:
+                continue
+            for key in _keys(f.takeoff_airport_id, f.takeoff_airport_ident):
+                entries = arrivals.get(key, ())
+                stop = bisect_right(
+                    entries, f.takeoff_time, key=lambda g: g.landing_time
+                )
+                for k in range(stop - 1, -1, -1):
+                    g = entries[k]
+                    if i:
+                        limit = flights[i - 1].landing_time
+                        if g.landing_time < limit:
+                            break
+                        if g.takeoff_time < limit:
+                            continue
+                    if id(g) not in following or f.landing_time <= following[id(g)]:
+                        switch(g, f)
+    return list(edges.values())
+
+
+def find_overlapping_icao_pairs(flight_index: FlightIndex) -> set[tuple[str, str]]:
+    """Look up simultaneous PIA observations without comparing real aircraft."""
+    import heapq
+
+    pairs = set()
+    active, active_pia = {}, {}
+    heap = []
+    for f in sorted(
+        (f for group in flight_index.flights_by_icao.values() for f in group),
+        key=lambda f: f.takeoff_time,
+    ):
+        while heap and heap[0][0] <= f.takeoff_time:
+            _, node = heapq.heappop(heap)
+            active.pop(node, None)
+            active_pia.pop(node, None)
+        if f.takeoff_time >= f.landing_time:
+            continue
+        for other in (active if f.pia else active_pia).values():
+            if f.icao != other:
+                pairs.add(tuple(sorted((f.icao, other))))
+        active[id(f)] = f.icao
+        if f.pia:
+            active_pia[id(f)] = f.icao
+        heapq.heappush(heap, (f.landing_time, id(f)))
+    return pairs
+
 
 def candidate_mapping_path_exists(
     graph: nx.DiGraph,
@@ -167,19 +156,18 @@ def candidate_mapping_path_exists(
 ) -> bool:
     """Return whether any candidate path supports a PIA-to-real ICAO mapping."""
     pia_flight_ids = (
-        flight.flight_id
-        for flight in flight_index.flights_by_icao.get(pia_icao, ())
+        flight.flight_id for flight in flight_index.flights_by_icao.get(pia_icao, ())
     )
     real_flight_ids = {
-        flight.flight_id
-        for flight in flight_index.flights_by_icao.get(real_icao, ())
+        flight.flight_id for flight in flight_index.flights_by_icao.get(real_icao, ())
     }
     if not real_flight_ids:
         return False
 
     undirected_graph = graph.to_undirected(as_view=True)
+    visited = set()
     for pia_flight_id in pia_flight_ids:
-        if pia_flight_id not in graph:
+        if pia_flight_id not in graph or pia_flight_id in visited:
             continue
         component = nx.node_connected_component(
             undirected_graph,
@@ -187,6 +175,7 @@ def candidate_mapping_path_exists(
         )
         if not component.isdisjoint(real_flight_ids):
             return True
+        visited.update(component)
     return False
 
 
@@ -195,15 +184,22 @@ def check_candidate_mapping_paths(
     flight_index: FlightIndex,
     pia_to_real_icao: dict[str, str],
 ) -> dict[str, bool]:
-    """Check each known PIA mapping against the complete candidate graph."""
-    graph = create_graph_from_candidates(candidates, flight_index)
+    """Index weak flight components once for all requested pairs.
+
+    Disconnected flights of one address do not establish a path between
+    components. Only edges in the input can do that.
+    """
+    components = nx.utils.UnionFind()
+    for edge in candidates:
+        components.union(edge.previous_flight_id, edge.next_flight_id)
+    by_address = {
+        code: {
+            components[f.flight_id] for f in flight_index.flights_by_icao.get(code, ())
+        }
+        for code in pia_to_real_icao.keys() | set(pia_to_real_icao.values())
+    }
     return {
-        pia_icao: candidate_mapping_path_exists(
-            graph,
-            flight_index,
-            pia_icao,
-            real_icao,
-        )
+        pia_icao: not by_address[pia_icao].isdisjoint(by_address[real_icao])
         for pia_icao, real_icao in pia_to_real_icao.items()
     }
 
@@ -228,6 +224,8 @@ def get_flights_connected_to_icao(
     undirected_graph = graph.to_undirected(as_view=True)
     connected_flight_ids: set[str] = set()
     for flight_id in target_flight_ids:
+        if flight_id in connected_flight_ids:
+            continue
         connected_flight_ids.update(
             nx.node_connected_component(undirected_graph, flight_id)
         )
@@ -240,47 +238,162 @@ def get_flights_connected_to_icao(
         key=lambda flight: flight.takeoff_time,
     )
 
+
+def _flight_frame(flights: list[Flight]) -> pl.DataFrame:
+    """Project just the solver inputs, without deep-copying every Flight."""
+    from flights.flight_type import FLIGHT_POLARS_SCHEMA
+
+    omitted = {
+        "owner",
+        "registration",
+        "military",
+        "interesting",
+        "aircraft_type",
+        "aircraft_description",
+        "first_baro_altitude_ft",
+        "last_baro_altitude_ft",
+        "first_geom_altitude_ft",
+        "last_geom_altitude_ft",
+        "first_message_time",
+    }
+    schema = {k: v for k, v in FLIGHT_POLARS_SCHEMA.items() if k not in omitted}
+    return pl.DataFrame(
+        {k: [getattr(f, k) for f in flights] for k in schema}, schema=schema
+    )
+
+
 def resolve_pia_mappings(
     flights: list[Flight],
-    known_pia_mappings: dict[str, str] = {},
-    # TODO: known_pia_users: list[str],
+    known_pia_mappings: dict[str, str] | None = None,
+    *,
+    callsign_observations: pl.DataFrame | None = None,
+    registration_observations: pl.DataFrame | None = None,
+    excluded_icaos: set[str] | None = None,
+    profiles: dict[str, Profile] | None = None,
+    policy: Policy | None = None,
 ) -> tuple[dict[Flight, str], pl.DataFrame, pl.DataFrame]:
-    if len(known_pia_mappings) > 0:
-        icaos_to_remove = set(known_pia_mappings.keys()) | set(known_pia_mappings.values())
-        flights[:] = [
-            flight for flight in flights
-            if flight.icao not in icaos_to_remove
+    """Resolve all observations of an alias together without mutating the caller.
+
+    The second frame includes rejected proposals and their reasons. Only the
+    accepted rows contribute to the mapping and the third frame.
+    """
+    aliases = (
+        {f.icao for f in flights if f.pia}
+        | (excluded_icaos or set())
+        | set(known_pia_mappings or {})
+    )
+    if callsign_observations is not None:
+        aliases.update(callsign_observations["pia_icao"].drop_nulls())
+    if registration_observations is not None:
+        aliases.update(registration_observations["pia_icao"].drop_nulls())
+    aliases = {canonical_icao(i) for i in aliases}
+    codes = {i: canonical_icao(i) for i in {f.icao for f in flights}}
+    observed = []
+    by_icao = defaultdict(list)
+    for flight in flights:
+        code = codes[flight.icao]
+        if code in aliases:
+            observed.append(flight)
+        else:
+            by_icao[code].append(flight)
+    solver = IdentitySolver(
+        _flight_frame(observed),
+        known_mapping=known_pia_mappings,
+        callsign_observations=callsign_observations,
+        registration_observations=registration_observations,
+        excluded_icaos=excluded_icaos,
+    )
+    batch = []
+    for history in by_icao.values():
+        batch.extend(history)
+        if len(batch) >= 250_000:
+            solver.add_batch(_flight_frame(batch))
+            batch.clear()
+    if batch:
+        solver.add_batch(_flight_frame(batch))
+    diagnostics = solver.resolve(policy, profiles)
+    accepted = diagnostics.filter(pl.col("accepted"))
+    targets = dict(accepted.select("pia_icao", "predicted_icao").iter_rows())
+    mapping = {f: targets[codes[f.icao]] for f in observed if codes[f.icao] in targets}
+    counts = defaultdict(int)
+    for f in observed:
+        counts[codes[f.icao]] += 1
+    stats = accepted.select(
+        "pia_icao", "score", "switches", "matches", "reason"
+    ).with_columns(
+        pl.Series(
+            "number_of_flights",
+            [counts[i] for i in accepted["pia_icao"]],
+            dtype=pl.Int64,
+        )
+    )
+    return mapping, diagnostics, stats
+
+
+def check_selected_candidates(
+    flight_index: FlightIndex,
+    mapping: dict[Flight, str],
+) -> list[tuple[Flight, Flight]]:
+    """Return conflicting flight pairs in the inferred aircraft histories."""
+    identities = icao_mapping_from_flight_mapping(mapping)
+    targets = set(identities.values())
+    histories = defaultdict(dict)
+    for icao, flights in flight_index.flights_by_icao.items():
+        icao = canonical_icao(icao)
+        real_icao = identities.get(icao, icao)
+        if real_icao not in targets:
+            continue
+        for flight in flights:
+            histories[real_icao][flight.flight_id] = flight
+    overlaps = []
+    for history in histories.values():
+        active = []
+        for flight in sorted(history.values(), key=lambda item: item.takeoff_time):
+            active = [
+                previous
+                for previous in active
+                if previous.landing_time > flight.takeoff_time
+            ]
+            if flight.landing_time <= flight.takeoff_time:
+                continue
+            overlaps.extend((previous, flight) for previous in active)
+            active.append(flight)
+    return overlaps
+
+
+def filter_candidates(
+    candidates: list[FlightLinkCandidate],
+    flight_index: FlightIndex,
+) -> list[FlightLinkCandidate]:
+    """Legacy opt-in removal of real histories lacking a complete candidate path.
+
+    This helper mutates the index. Normal resolution retains these histories
+    so incomplete observations remain visible in coverage denominators.
+    """
+    while True:
+        graph = create_graph_from_candidates(candidates, flight_index)
+        removed = set()
+        for flights in flight_index.flights_by_icao.values():
+            if len(flights) < 2 or flights[0].pia:
+                continue
+            if not all(
+                nx.has_path(graph, previous.flight_id, following.flight_id)
+                for previous, following in pairwise(flights)
+            ):
+                removed.update(flight.flight_id for flight in flights)
+        if not removed:
+            return candidates
+        flight_index.remove_flights(removed)
+        candidates = [
+            candidate
+            for candidate in candidates
+            if candidate.previous_flight_id not in removed
+            and candidate.next_flight_id not in removed
         ]
-    print(f"Number of flights: {len(flights)}")
-    flight_index = FlightIndex(flights)
-    pia_flights = flight_index.get_pia_flights()
-    print(f"Number of PIA flights: {len(pia_flights)}")
-    candidates = build_candidates(flight_index)
-    print(f"Number of candidates: {len(candidates)}")
-    selected_candidates, mapping, df_margins = resolve_links_with_margin(
-        flight_index,
-        candidates,
-    )
-    check_mappings(flight_index, mapping)
-    graph = create_graph_from_selected_candidates(selected_candidates, flight_index)
-    # selected_graph_stats(graph, flight_index)
-    pia_icao_mapping = pia_icao_mapping_from_selected_candidates(
-    selected_candidates,
-    flight_index,
-    )
-    pia_mapping_stats_dict = create_mapping_stats(graph, flight_index, pia_icao_mapping)
-    df_mapping_stats = pl.DataFrame(
-        [
-            {"pia_icao": pia_icao, **stats}
-            for pia_icao, stats in pia_mapping_stats_dict.items()
-        ]
-    )
-    print(f"Number of selected candidates: {len(selected_candidates)}")
-    print(f"Number of mappings: {len(mapping.keys())}")
-    return mapping, df_margins, df_mapping_stats
+
 
 def selected_graph_stats(graph: nx.DiGraph, flight_index: FlightIndex):
-    # I should only get 1 path that contains real_flights[0] and real_flights[-1] maybe 0? 
+    # I should only get 1 path that contains real_flights[0] and real_flights[-1] maybe 0?
     for icao, flights in flight_index.flights_by_icao.items():
         if len(flights) < 2:
             continue
@@ -288,19 +401,23 @@ def selected_graph_stats(graph: nx.DiGraph, flight_index: FlightIndex):
         last_flight = flights[-1]
         if first_flight.pia:
             continue
-        paths = list(nx.all_simple_paths(graph, source=first_flight.flight_id, target=last_flight.flight_id))
+        paths = list(
+            nx.all_simple_paths(
+                graph, source=first_flight.flight_id, target=last_flight.flight_id
+            )
+        )
         assert len(paths) == 1, f"Expected 1 path for {icao}, but found {len(paths)}"
 
+
 def create_mapping_stats(graph: nx.DiGraph, flight_index: FlightIndex, mapping: dict):
-    pia_icao_mapping_stats = dict()
+    pia_icao_mapping_stats = {}
     component_count = 0
     for nodes in nx.weakly_connected_components(graph):
         component_count += 1
         component = graph.subgraph(nodes)
         longest_path = nx.dag_longest_path(component)
         path_edges = [
-        (u, v, component.edges[u, v])
-        for u, v in nx.utils.pairwise(longest_path)
+            (u, v, component.edges[u, v]) for u, v in nx.utils.pairwise(longest_path)
         ]
         score = 0
         for u, v, edge_data in path_edges:
@@ -319,19 +436,3 @@ def create_mapping_stats(graph: nx.DiGraph, flight_index: FlightIndex, mapping: 
             }
     print(f"Number of connected components in selected graph: {component_count}")
     return pia_icao_mapping_stats
-
-
-
-if __name__ == "__main__":
-    start_date = date(2026, 6, 1)
-    end_date = date(2026, 7, 1)
-    df_flights = get_flights_range(
-        AlgorithmNearestFlightSource(),
-        start_date,
-        end_date,
-        ADSBSource.ADSBLOL,
-    )
-    df_flights = df_flights.filter(pl.col("icao").str.len_chars() == 6)
-    df_flights = df_flights.filter(pia_or_american_ladd_icao())
-    flights = flights_df_to_flights(df_flights)
-    resolve_pia_mappings(flights)

@@ -1,51 +1,41 @@
-"""Interactive visualization of the current PIA resolver.
+"""Interactive visualization of the exact flight-link solver.
 
-Run this module from the repository root to reproduce the large real-flight
-case used by ``test_real_flights_0``::
+Run this module from the repository root to inspect a bounded graph from
+existing local flights.
 
     python -m pia.evaluation.visual
 
 The output is a self-contained HTML file. Candidate edges start hidden because
 showing every candidate at once obscures the selected paths at real-world
-flight counts; click their legend entry to display them.
+flight counts. Click their legend entry to display them.
 """
 
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import date, datetime
 import os
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
-
-from pia.graph import FlightLinkCandidate
-
-# ``data_engineering.utils`` reads OUTPUT_DIR at import time. Keep this module
-# directly runnable in a fresh shell, as well as under the project's tests.
-os.environ.setdefault("OUTPUT_DIR", str(Path("output").resolve()))
 
 import plotly.graph_objects as go
 import polars as pl
 
-from data_engineering.adsb.read_adsb import ADSBSource
 from data_engineering.filters import pia_or_american_ladd_icao
-from flights.algorithm import AlgorithmNearestFlightSource
-from flights.flight_source import get_flights_range
 from flights.flight_type import (
     Flight,
     FlightIndex,
     flights_df_to_flights,
 )
-from data_engineering.ground_control import load_ground_control_mappings
-from data_engineering.utils import OUTPUT_DIR
+from pia.graph import FlightLinkCandidate
+from pia.local import COLUMNS, default_flight_root, flight_paths, ground_control
 from pia.resolver import (
     build_candidates,
     get_flights_connected_to_icao,
-    mapping_from_selected_candidates,
-    solve_links,
 )
+from pia.solver import mapping_from_selected_candidates, solve_links
 
-
+OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "output")).resolve()
 DEFAULT_START_DATE = date(2026, 5, 14)
 DEFAULT_END_DATE = date(2026, 6, 10)
 DEFAULT_OUTPUT_PATH = OUTPUT_DIR / "tmp" / "resolve_pia_mappings.html"
@@ -64,7 +54,7 @@ class PiaResolution:
 
 
 def _resolve_with_details(flights: list[Flight]) -> PiaResolution:
-    """Run the same stages as ``resolve_pia_mappings``, retaining graph data."""
+    """Visualize the exact flight-link model on a bounded graph."""
 
     print(f"Number of flights: {len(flights)}")
     flight_index = FlightIndex(flights)
@@ -416,7 +406,7 @@ def visualize_resolve_pia_mappings(
     flights: list[Flight],
     output_path: Path = DEFAULT_OUTPUT_PATH,
 ) -> tuple[dict[Flight, str], Path]:
-    """Run the resolver and write its complete interactive flight graph."""
+    """Run the exact link solver and write its interactive flight graph."""
 
     resolution = _resolve_with_details(flights)
     figure = build_resolution_figure(flights, resolution)
@@ -440,29 +430,23 @@ def visualize_resolve_pia_mappings(
 def load_real_flight_case(
     start_date: date = DEFAULT_START_DATE,
     end_date: date = DEFAULT_END_DATE,
+    *,
+    controls_only: bool = True,
 ) -> list[Flight]:
-    """Load the same bounded real-flight set as ``test_real_flights_0``."""
-
-    ground_control = (
-        load_ground_control_mappings()
-        .filter((pl.col("date") > start_date) & (pl.col("date") < end_date))
-        .sort("date")
+    """By default, restrict the illustrative graph to ground control aircraft."""
+    files = flight_paths(default_flight_root(), start_date, end_date - timedelta(days=1))
+    rows = (
+        pl.scan_parquet(list(files.values()), hive_partitioning=False)
+        .select(COLUMNS)
+        .with_columns(pl.col("icao").str.to_lowercase())
+        .filter(pl.col("icao").str.contains("^[0-9a-f]{6}$"))
     )
-    pia_to_real_icao = dict(
-        zip(ground_control["pia_icao"], ground_control["real_icao"])
-    )
-    relevant_icaos = set(pia_to_real_icao) | set(pia_to_real_icao.values())
-    frame = (
-        get_flights_range(
-            AlgorithmNearestFlightSource(),
-            start_date,
-            end_date,
-            ADSBSource.ADSBLOL,
-        )
-        .filter(pia_or_american_ladd_icao())
-        .filter(pl.col("icao").str.len_chars() == 6)
-        .filter(pl.col("icao").is_in(relevant_icaos))
-    )
+    if controls_only:
+        labels = ground_control().filter(pl.col("day").is_between(start_date, end_date, closed="left"))
+        relevant = set(labels["pia_icao"]) | set(labels["real_icao"])
+        rows = rows.filter(pl.col("icao").is_in(sorted(relevant)))
+    frame = rows.filter(pia_or_american_ladd_icao()).collect()
+    frame = frame.with_columns(pl.col("pia").any().over("icao"))
     return flights_df_to_flights(frame)
 
 
@@ -492,7 +476,7 @@ def _parse_args() -> argparse.Namespace:
         "--icao",
         help=(
             "Render only flights in candidate-graph components connected to "
-            "this ICAO (for example: aa699e)"
+            "this ICAO"
         ),
     )
     return parser.parse_args()
@@ -500,16 +484,10 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> Path:
     args = _parse_args()
-    flights = load_real_flight_case(args.start_date, args.end_date)
+    flights = load_real_flight_case(
+        args.start_date, args.end_date, controls_only=args.icao is None
+    )
     if args.icao is not None:
-        df_flights = get_flights_range(
-            AlgorithmNearestFlightSource(),
-            args.start_date,
-            args.end_date,
-            ADSBSource.ADSBLOL,
-        )
-        df_flights = df_flights.filter(pia_or_american_ladd_icao())
-        flights = flights_df_to_flights(df_flights)
         flight_index = FlightIndex(flights)
         candidates = build_candidates(flight_index)
         connected_flights = get_flights_connected_to_icao(

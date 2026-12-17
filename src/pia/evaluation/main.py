@@ -1,10 +1,12 @@
-from datetime import timedelta
 import os
+from datetime import timedelta
 from pathlib import Path
-from flights.flight_type import Flight
+
 import polars as pl
-from data_engineering.utils import OUTPUT_DIR
-os.environ.setdefault("OUTPUT_DIR", str(Path("output").resolve()))
+
+from flights.flight_type import Flight
+
+OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "output")).resolve()
 os.environ.setdefault("MPLCONFIGDIR", str(Path("tmp/matplotlib").resolve()))
 
 import matplotlib
@@ -12,9 +14,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+import networkx as nx
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, Patch, Rectangle
-import networkx as nx
 
 
 def visualize_graph(G: nx.DiGraph, output_path: Path) -> None:
@@ -363,19 +365,20 @@ def visualize_graph(G: nx.DiGraph, output_path: Path) -> None:
     plt.close(fig)
 
 from pia.evaluation.pia_graph_0 import flights_3
-def main(flights = flights_3):
-    # This legacy graph visualizer depends on the graph-building API, while the
-    # evaluation metrics below do not. Keep the dependency local so metrics can
-    # be imported and tested independently.
-    from pia.resolver import build_graph
 
-    print(f"{len(flights)} nodes")
-    pia_flights = [flight for flight in flights if flight.pia]
-    G = build_graph(flights)
-    output_path = OUTPUT_DIR / Path("tmp/pia_graph_0.png")
-    # G, mapping_dict = process_graph(G)
-    visualize_graph(G, output_path)
-    print(f"outputed to {output_path}")
+
+def main(flights = flights_3):
+    from flights.flight_type import FlightIndex
+    from pia.graph import create_graph_from_candidates
+    from pia.resolver import build_candidates
+
+    index = FlightIndex(flights)
+    candidates = build_candidates(index)
+    graph = create_graph_from_candidates(candidates, index)
+    nx.set_node_attributes(graph, {f.flight_id: f for f in flights}, "flight")
+    output_path = OUTPUT_DIR / "tmp/pia_graph_0.png"
+    visualize_graph(graph, output_path)
+    print(f"Wrote candidate graph to {output_path}")
 
 def _mapping_key_flight_id(key) -> str:
     if isinstance(key, Flight):
