@@ -17,9 +17,13 @@ from pia.local import CATALOGUE
 
 def collect_file(path: Path, aliases: set[str]) -> pl.DataFrame:
     d = date(*(int(part.split("=")[1]) for part in path.parts[-5:-2]))
+    source = pl.scan_parquet(path, hive_partitioning=False)
+    if "time" in source.collect_schema():
+        # Some traces repeat points from the end of the preceding day.
+        # They cannot establish a new day of use or affect a date cutoff.
+        source = source.filter(pl.col("time").dt.date() == d)
     return (
-        pl.scan_parquet(path, hive_partitioning=False)
-        .select(pl.col("icao").alias("pia_icao"), "callsign")
+        source.select(pl.col("icao").alias("pia_icao"), "callsign")
         .drop_nulls()
         .filter(pl.col("pia_icao").is_in(sorted(aliases)))
         .group_by("pia_icao", "callsign")

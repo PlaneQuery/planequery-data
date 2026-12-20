@@ -10,7 +10,16 @@ import pytest
 from aircraft.registration import n_number_to_icao
 from flights.flight_type import Flight, FlightIndex, flights_to_flights_df
 from pia.graph import FlightLinkCandidate, create_graph_from_candidates
-from pia.history import HistoryIndex, compare, histories, prepare_history
+from pia.history import (
+    History,
+    HistoryIndex,
+    Leg,
+    compare,
+    distance_km,
+    histories,
+    prepare_history,
+)
+from pia.history_review import isolated_change
 from pia.resolver import (
     build_candidates,
     candidate_mapping_path_exists,
@@ -38,6 +47,247 @@ def leg(icao, t, origin="A", destination="B", **options):
 
 def edge(a, b, score):
     return FlightLinkCandidate(a.flight_id, b.flight_id, score)
+
+
+def test_conservative_filter_rejects_a_single_remote_contact_without_reranking():
+    def cycle(code, start, count):
+        return [
+            leg(code, start + 8 * k, "ABC"[k % 3], "BCA"[k % 3]) for k in range(count)
+        ]
+
+    ordinary = cycle("a00001", 0, 30)
+    alias = cycle("pia_a", 30 * 8 + 15 * 24, 9)
+    solver = IdentitySolver(flights_to_flights_df(alias))
+    solver.add_batch(flights_to_flights_df(ordinary))
+    e = solver.evidence["pia_a"][0]
+    assert isolated_change(e)
+    assert not isolated_change(replace(e, relative_gap=0.9))
+    assert not isolated_change(replace(e, switches=2, matches=2))
+    assert not isolated_change(replace(e, shortest_hours=13 * 24))
+    longer = replace(e, pia_flights=30, shared_routes=1, same_base=False)
+    assert isolated_change(longer)
+    assert not isolated_change(replace(longer, nearby=1))
+    assert not isolated_change(replace(longer, same_base=True))
+    assert not isolated_change(replace(longer, shared_routes=2))
+    single = replace(e, pia_flights=1, relative_gap=0.1, fast=1, nearby=0)
+    assert isolated_change(single)
+    assert isolated_change(single, model_only=True)
+    assert isolated_change(replace(single, matches=0, fast=0), model_only=True)
+    assert not isolated_change(replace(single, switches=2, matches=2))
+    assert not isolated_change(replace(single, nearby=1))
+    fleet = replace(longer, shared_routes=100, shortest_hours=90, relative_gap=10)
+    for model_only in (True, False):
+        assert isolated_change(fleet, model_only=model_only)
+        for change in (
+            {"relative_gap": 9},
+            {"nearby": 1},
+            {"fast": 1},
+            {"switches": 2},
+        ):
+            assert not isolated_change(replace(fleet, **change), model_only=model_only)
+    remote = replace(longer, relative_gap=4, shared_routes=2, same_base=True)
+    assert isolated_change(remote, model_only=True)
+    for change in (
+        {"relative_gap": 3.99},
+        {"shared_routes": 3},
+        {"fast": 1},
+        {"nearby": 1},
+        {"switches": 2},
+        {"matches": 0},
+    ):
+        assert not isolated_change(replace(remote, **change), model_only=True)
+
+    full = solver.resolve()
+    assert full["accepted"].item()
+    strict = solver.resolve(Policy(conservative=True))
+    assert not strict["accepted"].item()
+    assert strict["reason"].item() == "isolated_change"
+    assert strict["predicted_icao"].equals(full["predicted_icao"])
+    assert solver.resolve().equals(full)
+
+    solver.evidence["pia_a"][0] = remote
+    for reason, expected in (
+        ("model_history", "isolated_change"),
+        ("service_change", None),
+        ("history", None),
+    ):
+        result = solver.conservative_selection(full.with_columns(reason=pl.lit(reason)))
+        assert result["conservative_exclusion"].item() == expected
+
+
+def test_distance_wraps_at_dateline_and_never_matches_unknown_coordinates():
+    assert distance_km(0, 179.5, 0, -179.5) == pytest.approx(111)
+    assert distance_km(0, -179.5, 0, 179.5) == pytest.approx(111)
+    for value in (None, float("inf"), float("-inf"), float("nan")):
+        for index in range(4):
+            point = [0.0] * 4
+            point[index] = value
+            assert distance_km(*point) == float("inf")
+
+
+def test_mixed_categories_cannot_be_identified_by_one_registration():
+    registered = n_number_to_icao("N543")
+    flights = [leg("pia", k, callsign="OPS11", category="A2") for k in (0, 24, 48)]
+    plans = pl.DataFrame({"pia_icao": ["pia"], "registration": ["N543"]})
+
+    def fit(extra):
+        return IdentitySolver(
+            flights_to_flights_df(flights + extra), registration_observations=plans
+        )
+
+    # An isolated bad day or repeated default codes do not establish reuse.
+    for category, hours in [("A1", (3, 6)), ("A0", (3, 27)), ("", (3, 27))]:
+        probe = fit([leg("pia", t, category=category) for t in hours])
+        assert probe.resolve()["accepted"].item()
+
+    solver = fit([leg("pia", t, category="A1") for t in (3, 27)])
+    solver.add_batch(flights_to_flights_df([leg(registered, 60, category="A2")]))
+    assert registered not in solver.registered_codes
+    for policy in (Policy(), Policy(joint=False)):
+        result = solver.resolve(policy)
+        assert result["reason"].item() == "mixed_categories"
+        assert not result["accepted"].item()
+        assert result["registration_candidates"].item() == 1
+        assert result["predicted_icao"].item() is None
+
+
+def test_single_flight_number_needs_repeated_route_and_two_nearby_endpoints():
+    def service(h, call, src="A", dst="B"):
+        return Leg(
+            "aaaaaa",
+            h * 3600000,
+            (h + 1) * 3600000,
+            src,
+            dst,
+            41.0,
+            4.0,
+            41.0,
+            4.0,
+            call,
+            "A3",
+            False,
+        )
+
+    f = service(100, "ABC123")._replace(icao="aaaaab")
+    fleet = [
+        service(10, "ABC123"),
+        service(20, "ABC200"),
+        service(30, "ABC123"),
+        service(40, "ABC300"),
+        service(50, "ABC123"),
+        service(88, "ABC400", "X", "Y"),
+        service(102, "ABC500", "B", "C"),
+    ]
+
+    def evidence(single=f, ordinary=fleet):
+        return compare(History([single]), History(ordinary))
+
+    assert evidence().recent_callsign
+    assert evidence().scheduled_handoff
+    assert not evidence(f._replace(icao="aaaaad")).shared_callsigns
+    assert not evidence(f._replace(first_lat=43.0)).shared_callsigns
+    assert not evidence(f._replace(last_lon=None)).shared_callsigns
+    assert not evidence(ordinary=fleet[1:]).shared_callsigns
+    assert not evidence(ordinary=fleet[:-1]).shared_callsigns
+    assert not evidence(
+        ordinary=fleet[:-1] + [service(108, "ABC500", "B", "C")]
+    ).shared_callsigns
+
+
+@pytest.mark.parametrize("gap", [1, 23, 24, 48])
+def test_reused_flight_numbers_count_users_outside_the_candidate_set(gap):
+    alias = leg("pia_a", 0, "A", "B", callsign="ABC97")
+    candidate = leg("a00001", 1 + gap, "B", "C", callsign="ABC97")
+    # Both additional users are airborne simultaneously with the alias.
+    # They disprove exclusivity despite never being eligible candidates.
+    others = [leg(code, 0, "X", "Y", callsign="ABC97") for code in ("a00002", "a00003")]
+    pia = flights_to_flights_df([alias])
+    solver = IdentitySolver(pia)
+    solver.add_batch(flights_to_flights_df([candidate]))
+    # Even an apparently exclusive number can have an unobserved user.
+    assert solver.resolve()["accepted"].item() == (gap < 24)
+    solver.add_batch(flights_to_flights_df(others))
+    result = solver.resolve()
+    assert not result["accepted"].item()
+    assert result["shared_callsigns"].item() == 0
+    assert solver.evidence["pia_a"][0].shared_callsigns == 1
+    reverse = IdentitySolver(pia)
+    reverse.add_batch(flights_to_flights_df(others))
+    reverse.add_batch(flights_to_flights_df([candidate]))
+    assert reverse.resolve().equals(result)
+
+
+@pytest.mark.parametrize(("returns", "expected"), [(0, False), (1, True)])
+def test_sparse_ordinary_service_requires_most_changes_to_match(returns, expected):
+    aliases = [leg("pia_a", t, "A", "B", callsign="ABC97") for t in range(0, 120, 10)]
+    ordinary = [
+        leg("a00001", t, "B", "A" if k < returns else "C", callsign="ABC97")
+        for k, t in enumerate([12, 52, 92])
+    ]
+    solver = IdentitySolver(flights_to_flights_df(aliases))
+    solver.add_batch(flights_to_flights_df(ordinary))
+    result = solver.resolve().row(0, named=True)
+    assert result["shared_callsigns"] == 1
+    assert result["switches"] == 6
+    assert result["matches"] == 3 + returns
+    assert result["accepted"] == expected
+    if not expected:
+        assert result["reason"] == "unreliable_history"
+
+
+@pytest.mark.parametrize(("stop", "expected"), [(2, True), (12, False)])
+def test_frequent_number_can_confirm_a_prompt_repair(stop, expected):
+    alias = leg("pia_a", 24, "A", "B", callsign="ABC97")
+    ordinary = [
+        leg("a00001", 23 - stop, "C", "A", callsign="ABC97"),
+        leg("a00001", 25 + stop, "B", "C"),
+        leg("a00002", 24, "X", "Y", callsign="ABC97"),
+        leg("a00003", 24, "X", "Y", callsign="ABC97"),
+    ]
+    solver = IdentitySolver(flights_to_flights_df([alias]))
+    solver.add_batch(flights_to_flights_df(ordinary))
+    result = solver.resolve()
+    assert result["shared_callsigns"].item() == int(expected)
+    if expected:
+        assert result["accepted"].item()
+        assert result["predicted_icao"].item() == "a00001"
+
+
+def test_repeated_route_search_counts_distinct_pairs_and_checks_flight_times():
+    routes = [("A", "B"), ("B", "C"), ("C", "D"), ("D", "D"), ("D", None)]
+    index = HistoryIndex(
+        flights_to_flights_df(
+            [leg("pia", j * 2, a, b) for j, (a, b) in enumerate(routes)]
+        )
+    )
+    ordinary = [
+        leg(name, 20 + j * 2, b, a)
+        for name in ("three", "two", "overlap")
+        for j, (a, b) in enumerate(routes)
+        if not (name == "two" and j == 2)
+    ]
+    ordinary.extend([leg("two", 30, "A", "B"), leg("overlap", 4)])
+    legs = prepare_history(flights_to_flights_df(ordinary))
+    assert not index.pairs(legs)
+    assert index.route_pairs(legs) == {"three": {"pia"}}
+
+
+def test_busy_history_conflicts_are_checked_on_every_leg_and_at_exact_boundaries():
+    aliases = [leg("pia", 3 * i) for i in range(119)] + [leg("pia2", 1)]
+    index = HistoryIndex(flights_to_flights_df(aliases[::-1]))
+    ordinary = [leg(f"other{i}", 3 * i + 0.5) for i in range(119)] + [
+        leg("adjacent", 1),
+        leg("adjacent", 2),
+    ]
+    rows = prepare_history(flights_to_flights_df(ordinary))
+    candidates = pl.DataFrame({"icao": rows["icao"].unique()}).join(
+        pl.DataFrame({"pia": ["pia", "pia2"]}), how="cross"
+    )
+    found = index._compatible_pairs(rows, candidates)
+    assert found["adjacent"] == {"pia"}
+    assert "other0" not in found
+    for i in range(1, 119):
+        assert found[f"other{i}"] == {"pia2"}
 
 
 def test_reachability_audit_uses_connected_flights_not_shared_addresses():
@@ -171,6 +421,38 @@ def test_history_combines_two_sides_of_a_missing_leg():
     assert diag["accepted"].item()
     assert stats["matches"].item() == 2
     assert flights == [p, b, other, a]
+
+
+def test_unsupervised_round_trip_at_one_base_needs_corroboration():
+    from pia.equipment import Profile
+
+    def trip(code, start):
+        return [leg(code, start, "A", "B"), leg(code, start + 2, "B", "A")]
+
+    alias = trip("pia", 14 * 24)
+    ordinary = trip("real", 0) + trip("real", 28 * 24)
+    solver = IdentitySolver(flights_to_flights_df(alias))
+    solver.add_batch(flights_to_flights_df(ordinary))
+    first = solver.resolve()
+    row = first.row(0, named=True)
+    assert row["score"] > Policy().minimum_score
+    assert row["margin"] > Policy().minimum_margin
+    assert row["matches"] == row["switches"] == 2
+    assert row["shared_routes"] == 1
+    assert row["reason"] == "uncertain_history"
+    assert not row["accepted"]
+    assert not resolve_pia_mappings([*ordinary, *alias])[0]
+
+    # A matching equipment sample, a much closer turn or a lower
+    # required margin can confirm the same pairing.
+    sample = Profile(1, 1, 2, True, True, 320, 39000)
+    confirmed = solver.resolve(profiles={"real": sample, "pia": sample})
+    assert confirmed["accepted"].item()
+    assert solver.resolve(Policy(minimum_margin=3))["accepted"].item()
+    assert solver.resolve().equals(first)
+    tight = trip("pia", 6)
+    mapping, _, _ = resolve_pia_mappings([*trip("real", 0), *tight, *trip("real", 12)])
+    assert mapping == dict.fromkeys(tight, "real")
 
 
 def test_simulated_interior_flights_hide_registration_and_callsign(monkeypatch):
@@ -459,6 +741,86 @@ def test_registration_and_flight_plan_must_agree():
     assert diag["reason"].item() == "conflicting_registrations"
 
 
+def _broadcast_conflict(*, contrary=(3,), overlap=True, plan=None, extra=None):
+    airports = "ABCDEFGH"
+    alias, real = [], []
+    for k in range(8):
+        a, b = airports[k], airports[(k + 1) % 8]
+        alias.append(leg("pia", 24 * k, a, b, callsign="N2" if k in contrary else "N1"))
+        real.append(leg("a00001", 24 * (k - 8), a, b))
+    if overlap:
+        real.append(leg(n_number_to_icao("N2"), 24 * 4))
+    solver = IdentitySolver(
+        flights_to_flights_df(alias),
+        callsign_observations=extra,
+        registration_observations=plan,
+    )
+    solver.add_batch(flights_to_flights_df(real))
+    return solver
+
+
+def test_one_isolated_broadcast_requires_repetition_history_and_physical_exclusion():
+    answer = _broadcast_conflict().resolve().row(0, named=True)
+    assert answer["reason"] == "registration"
+    assert answer["predicted_icao"] == "a00001"
+    assert answer["registration_candidates"] == 2
+    assert not _broadcast_conflict(overlap=False).resolve()["accepted"].item()
+    for changes in [(3, 4), (0,), (7,)]:
+        assert not _broadcast_conflict(contrary=changes).resolve()["accepted"].item()
+    other = pl.DataFrame({"pia_icao": ["pia"], "callsign": ["N2"]})
+    assert not _broadcast_conflict(extra=other).resolve()["accepted"].item()
+    assert (
+        not _broadcast_conflict(extra=other.with_columns(day=pl.lit(START)))
+        .resolve()["accepted"]
+        .item()
+    )
+
+
+def test_opposing_filed_registration_still_vetoes_repeated_broadcast():
+    plan = pl.DataFrame({"pia_icao": ["pia"], "registration": ["N2"]})
+    assert not _broadcast_conflict(plan=plan).resolve()["accepted"].item()
+    route = plan.with_columns(via_route=pl.lit(True))
+    solver = _broadcast_conflict(contrary=(), plan=route)
+    assert solver.resolve()["predicted_icao"].item() == "a00001"
+    assert not solver.resolve(forbidden_mapping={"pia": "a00001"})["accepted"].item()
+
+
+def test_route_only_filing_cannot_bridge_repeated_disconnected_flights():
+    route = pl.DataFrame(
+        {"pia_icao": ["pia"], "registration": ["N1"], "via_route": [True]}
+    )
+    alias = [leg("pia", k * 12, "A", "B") for k in range(3)]
+    real = [leg("a00001", k * 12 + 6, "X", "Y") for k in range(2)]
+
+    def check(flights, plan=route):
+        solver = IdentitySolver(
+            flights_to_flights_df(alias), registration_observations=plan
+        )
+        solver.add_batch(flights_to_flights_df(flights))
+        return solver.resolve().row(0, named=True)
+
+    result = check(real)
+    assert not result["accepted"] and result["reason"] == "conflicting_sources"
+    # No inference from missing endpoints, a single gap or direct evidence.
+    assert check(real[:1])["accepted"]
+    assert check([real[0], leg("a00001", 18, "X", None)])["accepted"]
+    assert check([real[0], leg("a00001", 18, "X", "A")])["accepted"]
+    assert check(real, route.drop("via_route"))["accepted"]
+
+
+def test_callsign_without_flights_cannot_distinguish_a_one_bit_relay_error():
+    empty = pl.DataFrame()
+    calls = pl.DataFrame({"pia_icao": ["a80001"], "callsign": ["N1"]})
+    result = IdentitySolver(empty, callsign_observations=calls).resolve()
+    assert not result["accepted"].item()
+    assert result["reason"].item() == "possible_rebroadcast"
+    plans = calls.rename({"callsign": "registration"})
+    result = IdentitySolver(
+        empty, callsign_observations=calls, registration_observations=plans
+    ).resolve()
+    assert result["accepted"].item()
+
+
 def test_plan_only_registration_with_no_flights_can_be_forbidden():
     plan = pl.DataFrame({"pia_icao": ["p"], "registration": ["N1"]})
     solver = IdentitySolver(pl.DataFrame(), registration_observations=plan)
@@ -663,6 +1025,98 @@ def test_noninteger_graph_score_rejected_and_flight_id_collisions_caught():
     collision = replace(p, takeoff_time=p.takeoff_time + timedelta(seconds=5))
     with pytest.raises(ValueError, match="Colliding"):
         solve_links(FlightIndex([a, p, collision]), [edge(a, p, 10)])
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "elapsed", "improbable"),
+    [
+        (0, 0.20, 0, True),
+        (0, 0.20, 14 / 3600, True),
+        (0, 0.08, 0, False),
+        (0, 0.20, 0.05, False),
+        (0, 17, 1, True),
+        (179.96, -179.96, 0, False),
+        (0, 180, 14, False),
+        (0, None, 0, False),
+        (0, float("nan"), 0, False),
+        (0, 181, 0, False),
+    ],
+)
+def test_rapid_transitions_use_the_observed_positions(left, right, elapsed, improbable):
+    def infer(first, second):
+        legs = [
+            leg(first, 0, "A", "B", last_lat=0, last_lon=left),
+            leg(second, 1 + elapsed, "B", "A", first_lat=0, first_lon=right),
+        ]
+        a, b = histories(prepare_history(flights_to_flights_df(legs)))
+        result = compare(a, b)
+        assert not result.stale_timing
+        assert result.implausible_switch is improbable
+
+    infer("a00001", "pia_a")
+    infer("pia_a", "a00001")
+
+
+@pytest.mark.parametrize(
+    ("longitude", "seconds", "doubtful"),
+    [(0.06, 70, True), (0.06, 220, False), (0.01, 70, False), (None, 70, False)],
+)
+def test_one_common_airport_does_not_prove_a_stop(longitude, seconds, doubtful):
+    rows = [
+        leg("pia_a", 0, "A", "B", last_lat=0, last_lon=0),
+        leg("a00001", 1 + seconds / 3600, "B", "C", first_lat=0, first_lon=longitude),
+    ]
+    solver = IdentitySolver(flights_to_flights_df(rows[:1]))
+    solver.add_batch(flights_to_flights_df(rows[1:]))
+    e = solver.evidence["pia_a"][0]
+    assert not e.implausible_switch
+    assert e.unconfirmed_stop is doubtful
+    assert solver._unreliable_history(e) is doubtful
+    assert not solver._unreliable_history(replace(e, shared_callsigns=1))
+
+
+@pytest.mark.parametrize(
+    ("legs", "length", "gap", "improbable"),
+    [
+        (3, 1.65, 0.1, True),
+        (3, 1.65, 0.2, False),  # enough time even at the lower limit
+        (3, 3.5, 0.1, False),  # use the faster of the two histories
+        (2, 1.65, 0.1, True),
+        (1, 1.65, 0.1, False),  # one long leg cannot establish a pattern
+        (4, 0.5, 0.1, False),  # short hops cannot establish cruise speed
+    ],
+)
+def test_same_airport_can_hide_a_jump_for_a_slow_aircraft(
+    legs, length, gap, improbable
+):
+    # Each track ends or starts at the same inferred airport. Their actual
+    # positions are 72 km apart. Even with a 10 km allowance, a six-minute
+    # gap would require over 600 km/h.
+    def track(code, time, x, y):
+        return leg(
+            code, time, "A", "A", first_lat=0, first_lon=x, last_lat=0, last_lon=y
+        )
+
+    before = [track("pia_a", 12 * k, -1.65, 0) for k in range(3)]
+    after = [
+        track("a00001", 25 + gap + 12 * k, 0.65, 0.65 + length) for k in range(legs)
+    ]
+    a, b = histories(prepare_history(flights_to_flights_df(before + after)))
+    for first, second in ((a, b), (b, a)):
+        evidence = compare(first, second)
+        assert evidence.matches == evidence.switches == 1
+        assert evidence.implausible_switch is improbable
+
+
+def test_distant_endpoints_veto_a_strong_but_impossible_switch():
+    aliases = [leg("pia_a", t, "B", "A", first_lat=42, first_lon=1) for t in (1, 5, 9)]
+    solver = IdentitySolver(flights_to_flights_df(aliases))
+    ordinary = [leg("a00001", t, "A", "B", last_lat=42, last_lon=0) for t in (0, 4, 8)]
+    solver.add_batch(flights_to_flights_df(ordinary))
+    result = solver.resolve().row(0, named=True)
+    assert result["score"] > Policy().minimum_score
+    assert result["reason"] == "unreliable_history"
+    assert not result["accepted"]
 
 
 def test_repeated_stale_tracks_cannot_create_a_history_match():

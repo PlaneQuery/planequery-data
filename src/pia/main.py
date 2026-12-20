@@ -14,7 +14,7 @@ from flights.flight_type import (
 )
 from pia.history import canonical_flights
 from pia.local import batches, default_flight_root, flight_paths, prepare
-from pia.solver import IdentitySolver
+from pia.solver import IdentitySolver, Policy
 
 
 def keep_start_window_with_prior_anchor(
@@ -42,12 +42,12 @@ def keep_start_window_with_prior_anchor(
 
 
 def _run(
-    pia: pl.DataFrame, ordinary: Iterable[pl.DataFrame]
+    pia: pl.DataFrame, ordinary: Iterable[pl.DataFrame], policy: Policy | None
 ) -> tuple[dict[Flight, str], pl.DataFrame]:
     solver = IdentitySolver(pia)
     for batch in ordinary:
         solver.add_batch(batch)
-    decisions = solver.resolve()
+    decisions = solver.resolve(policy)
     chosen = dict(
         decisions.filter("accepted").select("pia_icao", "predicted_icao").iter_rows()
     )
@@ -57,13 +57,13 @@ def _run(
 
 
 def run_pia_algorithm(
-    df_flights: pl.DataFrame,
+    df_flights: pl.DataFrame, *, policy: Policy | None = None
 ) -> tuple[dict[Flight, str], pl.DataFrame]:
-    """Resolve an in-memory flight frame. A change in PIA flag cannot split an address."""
+    """Apply the selected policy to the mapping and the per-address decisions."""
     df_flights = canonical_flights(df_flights)
     mask = pl.col("pia").fill_null(False).any().over("icao")
     aliases = df_flights.filter(mask).with_columns(pl.lit(True).alias("pia"))
-    return _run(aliases, [df_flights.filter(~mask)])
+    return _run(aliases, [df_flights.filter(~mask)], policy)
 
 
 def fix_route_mismatches(df: pl.DataFrame) -> pl.DataFrame:
@@ -108,7 +108,11 @@ def fix_route_mismatches(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def main(
-    start_date: date, end_date: date, *, flight_root: Path | None = None
+    start_date: date,
+    end_date: date,
+    *,
+    flight_root: Path | None = None,
+    policy: Policy | None = None,
 ) -> dict[Flight, str]:
     """Use only local flight caches in [start_date, end_date). Never fill gaps."""
     if start_date >= end_date:
@@ -119,7 +123,9 @@ def main(
     with TemporaryDirectory() as work:
         prepared = Path(work) / "prepared"
         prepare(files, prepared, set())
-        mappings, _ = _run(pl.read_parquet(prepared / "pia.parquet"), batches(prepared))
+        mappings, _ = _run(
+            pl.read_parquet(prepared / "pia.parquet"), batches(prepared), policy
+        )
         return mappings
 
 

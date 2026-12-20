@@ -7,14 +7,15 @@ import polars as pl
 from timezonefinder import TimezoneFinder
 
 from airports.catalog import AirportCatalogView
-from flights.flight_source import NonADSBFlightSource
-from flights.flight_type import with_flight_schema_columns
 from data_engineering.openairframes.read import (
     ICAO_INFO_COLUMNS,
     get_openairframes_snapshot,
     scan_latest_faa_registration_icao_for_join,
 )
 from data_engineering.utils import OUTPUT_DIR
+from flights.flight_source import NonADSBFlightSource
+from flights.flight_type import with_flight_schema_columns
+from flights.providers.bts_carriers import BTS_CARRIER_ICAO_CODES
 
 tf = TimezoneFinder()
 
@@ -57,39 +58,6 @@ DIVERSION_COLUMN_DTYPES = {
     },
 }
 
-
-# BTS operating-carrier codes to their FAA/ICAO three-letter designators.
-# Keep this explicit: the previously referenced OpenFlights data is stale for
-# current regional carriers such as Envoy (MQ), PSA (OH), and Republic (YX).
-# Source: https://www.aspm.faa.gov/aspmhelp/index/ASQP__Carrier_Codes_and_Names.html
-BTS_CARRIER_ICAO_CODES = {
-    "9E": "EDV",
-    "AA": "AAL",
-    "AS": "ASA",
-    "AX": "LOF",
-    "B6": "JBU",
-    "C5": "UCA",
-    "CP": "CPZ",
-    "DL": "DAL",
-    "EM": "CFS",
-    "EV": "ASQ",
-    "F9": "FFT",
-    "G4": "AAY",
-    "G7": "GJS",
-    "HA": "HAL",
-    "KS": "NLA",
-    "MQ": "ENY",
-    "NK": "NKS",
-    "OH": "JIA",
-    "OO": "SKW",
-    "PT": "PDT",
-    "QX": "QXE",
-    "UA": "UAL",
-    "WN": "SWA",
-    "YV": "ASH",
-    "YX": "RPA",
-    "ZW": "AWI",
-}
 
 BTS_OVERNIGHT_ROLLOVER_THRESHOLD_MINUTES = 12 * 60
 MAX_DIVERSION_LEG_DURATION = timedelta(hours=20)

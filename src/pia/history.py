@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby, pairwise
-from math import cos, hypot, inf, isfinite, log, radians
+from math import cos, hypot, inf, isfinite, log, pi, radians, sin
 from statistics import median
 from typing import NamedTuple
 
@@ -21,7 +21,9 @@ from aircraft.registration import is_valid_n_number
 
 _HOUR_MS = 3_600_000
 _DAY_MS = 24 * _HOUR_MS
+_MAX_SWITCH_KMH = 1500
 _SEARCH_DAYS = 90
+MAX_ROUTE_USERS = 10
 _BURST_HOURS = 21 * 24
 _ADDRESS = re.compile(r"[0-9a-fA-F]{6}")
 _FLIGHT_NUMBER = re.compile(r"([A-Z]{2,4})[0-9]")
@@ -187,6 +189,19 @@ class History:
         self.category = max(categories, key=categories.get, default=None)
 
     @cached_property
+    def mixed_categories(self) -> bool:
+        """Two emitter categories recur on different UTC dates.
+
+        A default category, a duplicate packet, or an isolated bad day
+        cannot establish that an address is used by different aircraft.
+        """
+        days = defaultdict(set)
+        for f in self.flights:
+            if f.category and f.category != "A0":
+                days[f.category].add(f.start // _DAY_MS)
+        return sum(len(d) >= 2 for d in days.values()) > 1
+
+    @cached_property
     def stale_timing(self) -> bool:
         """Do repeated day-long, near-stationary records dominate the timeline?
 
@@ -206,7 +221,9 @@ class History:
     def routes(self) -> Counter:
         """Airport pairs, counting return flights on the same route."""
         return Counter(
-            tuple(sorted((f.origin, f.destination)))
+            (f.origin, f.destination)
+            if f.origin < f.destination
+            else (f.destination, f.origin)
             for f in self.flights
             if f.origin and f.destination and f.origin != f.destination
         )
@@ -262,8 +279,7 @@ class History:
         return max(_BURST_HOURS, self.span_hours) / max(1, len(self.flights) - 1)
 
     @cached_property
-    def speeds(self) -> tuple[float, float] | None:
-        """Typical and peak ground speed proxies on longer legs, in km/h."""
+    def _speed_statistics(self) -> tuple[tuple[float, float] | None, int]:
         speeds = []
         for leg in self.flights:
             if leg.end <= leg.start:
@@ -273,7 +289,25 @@ class History:
                 speed = km * _HOUR_MS / (leg.end - leg.start)
                 if speed < 1150:
                     speeds.append(speed)
-        return (median(speeds), max(speeds)) if speeds else None
+        return ((median(speeds), max(speeds)), len(speeds)) if speeds else (None, 0)
+
+    @property
+    def speeds(self) -> tuple[float, float] | None:
+        """Typical and peak ground speed proxies on longer legs, in km/h."""
+        return self._speed_statistics[0]
+
+    @cached_property
+    def switch_speed_limit(self) -> float:
+        """Conservative travel screen between tracks, in km/h.
+
+        A leg's straight-line average understates cruise speed. Allow for
+        detours, climbs and wind, and keep the general limit on sparse data.
+        A comparison always uses the higher limit of the two histories.
+        """
+        speeds, count = self._speed_statistics
+        if speeds is None or count < 2:
+            return _MAX_SWITCH_KMH
+        return min(_MAX_SWITCH_KMH, max(500, 2.5 * speeds[1]))
 
 
 def _day_boundary_overlap(previous: Leg, current: Leg) -> bool:
@@ -450,20 +484,60 @@ class Evidence:
     recent_callsign: bool = False
     persistent_callsign: str | None = None
     stale_timing: bool = False
+    implausible_switch: bool = False
+    unconfirmed_stop: bool = False
+    scheduled_handoff: bool = False
+    matched_callsigns: tuple[str, ...] = ()
+
+    @property
+    def repaired_gap(self) -> bool:
+        """Does one block fill an actual airport gap in the other timeline?"""
+        return self.switches == self.matches == 2 and self.breaks > 0
+
+
+def distance_km(lat1, lon1, lat2, lon2) -> float:
+    """Approximate separation of two observed points, wrapping at ±180°."""
+    if (
+        lat1 is None
+        or lon1 is None
+        or lat2 is None
+        or lon2 is None
+        or not (isfinite(lat1) and isfinite(lon1) and isfinite(lat2) and isfinite(lon2))
+    ):
+        return inf
+    longitude = (lon1 - lon2 + 180) % 360 - 180
+    return 111 * hypot(lat1 - lat2, longitude * cos(radians((lat1 + lat2) / 2)))
 
 
 def _distance(a: Leg, b: Leg) -> float:
     """Approximate km from the end of a to the start of b."""
-    if any(
-        v is None or not isfinite(v)
-        for v in (a.last_lat, a.last_lon, b.first_lat, b.first_lon)
+    return distance_km(a.last_lat, a.last_lon, b.first_lat, b.first_lon)
+
+
+def _implausible_switch(a: Leg, b: Leg, hours: float, limit_kmh: float) -> bool:
+    """Screen extracted flight boundaries for implausible positioning.
+
+    Endpoints can be well away from an airport. Compare the observed
+    positions on the globe, allowing 10 km of error in addition to travel
+    at the higher speed limit. Missing data cannot establish a jump.
+    """
+    angle = (10 + limit_kmh * hours) / 6371
+    if angle >= pi:
+        return False
+    lat, lon, x, y = a.last_lat, a.last_lon, b.first_lat, b.first_lon
+    if (
+        lat is None
+        or lon is None
+        or x is None
+        or y is None
+        or not (-90 <= lat <= 90 and -90 <= x <= 90)
+        or not (-180 <= lon <= 180 and -180 <= y <= 180)
     ):
-        return inf
-    longitude = (a.last_lon - b.first_lon + 180) % 360 - 180
-    return 111 * hypot(
-        a.last_lat - b.first_lat,
-        longitude * cos(radians((a.last_lat + b.first_lat) / 2)),
+        return False
+    haversine = sin(radians(x - lat) / 2) ** 2 + (
+        cos(radians(lat)) * cos(radians(x)) * sin(radians(y - lon) / 2) ** 2
     )
+    return haversine > sin(angle / 2) ** 2
 
 
 def _recent_callsign(alias: History, anchor: History, common: set[str]) -> bool:
@@ -477,10 +551,73 @@ def _recent_callsign(alias: History, anchor: History, common: set[str]) -> bool:
     return False
 
 
+def _one_flight_service(
+    alias: History,
+    anchor: History,
+    switches: list[tuple[Leg, Leg]],
+) -> bool:
+    """Check for a single leg under an address differing by one bit.
+
+    A scheduled service number can be shared across an entire fleet.
+    Require an observed gap in that aircraft's schedule, both endpoints
+    near the expected locations, and repeated service on this exact route.
+    A one-bit difference alone supplies no points.
+    """
+    f = alias.flights[0]
+    if (
+        len(switches) != 2
+        or not f.origin
+        or not f.destination
+        or f.origin == f.destination
+        or not _ADDRESS.fullmatch(alias.icao)
+        or not _ADDRESS.fullmatch(anchor.icao)
+        or (int(alias.icao, 16) ^ int(anchor.icao, 16)).bit_count() != 1
+    ):
+        return False
+    close = False
+    for left, right in switches:
+        gap = right.start - left.end
+        distance = _distance(left, right)
+        if gap > _DAY_MS or distance > 30:
+            return False
+        if left.destination == right.origin and gap <= 2 * _HOUR_MS and distance <= 2:
+            close = True
+    return (
+        close
+        and _recent_callsign(alias, anchor, {f.callsign})
+        and sum(
+            leg.callsign == f.callsign
+            and leg.origin == f.origin
+            and leg.destination == f.destination
+            for leg in anchor.flights
+        )
+        >= 3
+    )
+
+
 def histories_overlap(a: History, b: History) -> bool:
     """Check intervals without requiring evidence for an identity match."""
     flights = sorted(a.flights + b.flights, key=lambda f: f.start)
     return any(x.end > y.start or x.start == y.start for x, y in pairwise(flights))
+
+
+def disconnected_histories(a: History, b: History) -> bool:
+    """Check for repeated airport mismatches across two interleaved histories.
+
+    Give the match the benefit of the doubt if the aircraft share at
+    least two airports. Unknown endpoints cannot establish a mismatch.
+    """
+    if len(a.airports.keys() & b.airports.keys()) >= 2:
+        return False
+    mismatches = 0
+    flights = sorted(a.flights + b.flights, key=lambda f: f.start)
+    for x, y in pairwise(flights):
+        if x.icao == y.icao or not x.destination or not y.origin:
+            continue
+        if x.destination == y.origin:
+            return False
+        mismatches += 1
+    return mismatches >= 4
 
 
 def compatible_histories(a: History, b: History) -> bool:
@@ -543,6 +680,15 @@ def compare(
     ]
     shared = alias.airports.keys() & anchor.airports.keys()
     common = alias.specific & anchor.specific
+    scheduled_handoff = False
+    if common and len(a) == 1 and anchor.changing_designators:
+        # A single flight cannot demonstrate a changing series itself.
+        # Unrelated calls observed outside this leg do not identify it.
+        scheduled = {c for c in common if _designator(c) in anchor.changing_designators}
+        common -= scheduled
+        if a[0].callsign in scheduled and _one_flight_service(alias, anchor, switches):
+            common.add(a[0].callsign)
+            scheduled_handoff = True
     if alias.changing_designators:
         shared_series = alias.changing_designators & anchor.changing_designators
         if shared_series:
@@ -572,11 +718,13 @@ def compare(
         and x.destination not in (alias.base, anchor.base)
     }
     speed_difference = 0
+    switch_limit = _MAX_SWITCH_KMH
     if alias.speeds and anchor.speeds:
         # One statistic alone can be misleading on sparse or truncated legs.
         speed_difference = min(
             abs(log(x / y)) for x, y in zip(alias.speeds, anchor.speeds)
         )
+        switch_limit = max(alias.switch_speed_limit, anchor.switch_speed_limit)
     footprint = (
         sum(
             min(alias.airports[k] / len(a), anchor.airports[k] / len(b))
@@ -611,6 +759,23 @@ def compare(
         _recent_callsign(alias, anchor, common),
         persistent,
         alias.stale_timing or anchor.stale_timing,
+        # A bad switch is negative evidence about this pair, even if
+        # the two individual histories have reliable times. Keep it
+        # in the ranking so the runner-up gains no artificial margin.
+        any(
+            _implausible_switch(x, y, hours, switch_limit)
+            for (x, y), hours in zip(switches, gaps, strict=True)
+        ),
+        # A common airport can describe two aircraft passing in opposite
+        # directions. A sole change over several kilometres at flying speed
+        # is poor evidence of a stop. An in-flight change can still be
+        # established separately from the trajectory or registration.
+        len(switches) == len(matches) == 1
+        and gaps[0] <= 5 / 60
+        and isfinite(matches[0][1])
+        and matches[0][1] > max(3, 180 * gaps[0]),
+        scheduled_handoff,
+        tuple(sorted(common)),
     )
 
 
@@ -631,13 +796,13 @@ def combined_history(ordinary: History, aliases: list[History]) -> History:
     return combined
 
 
-def adjacent_aliases(alias: History, combined: History) -> set[str]:
-    """Return aliases directly adjacent to a matching switch.
+def adjacent_contacts(alias: History, combined: History) -> dict[str, set[str]]:
+    """Return the airports where each alias is directly adjacent to a switch.
 
     An intervening ordinary flight can invalidate an apparent alias-to-alias
     transition. Check adjacency on the complete combined timeline.
     """
-    result = set()
+    result = defaultdict(set)
     legs = sorted(alias.flights + combined.flights, key=lambda f: f.start)
     for a, b in pairwise(legs):
         if (
@@ -648,11 +813,16 @@ def adjacent_aliases(alias: History, combined: History) -> set[str]:
         ):
             continue
         if a.icao == alias.icao:
-            result.add(b.icao)
+            result[b.icao].add(a.destination)
         elif b.icao == alias.icao:
-            result.add(a.icao)
-    result.discard(combined.icao)
-    return result
+            result[a.icao].add(a.destination)
+    result.pop(combined.icao, None)
+    return dict(result)
+
+
+def adjacent_aliases(alias: History, combined: History) -> set[str]:
+    """Return aliases directly adjacent to a matching switch."""
+    return set(adjacent_contacts(alias, combined))
 
 
 class HistoryIndex:
@@ -668,6 +838,8 @@ class HistoryIndex:
         self.queries = [_queries(endpoints, before) for before in (True, False)]
         self.by_callsign = defaultdict(set)
         self.ordinary_by_callsign = defaultdict(set)
+        self.route_users: Counter[tuple[str, str]] = Counter()
+        self.base_users: Counter[tuple[str, str]] = Counter()
         for h in self.aliases.values():
             for s in h.specific:
                 self.by_callsign[s].add(h.icao)
@@ -678,7 +850,87 @@ class HistoryIndex:
                 for call in values & self.by_callsign.keys():
                     self.by_callsign[call].add(icao)
 
+    @cached_property
+    def short_connections(self) -> dict[str, bool]:
+        """Index short changes to another alias at the same airport.
+
+        Include turns under five hours, or under one day for aliases that
+        also share a route. Allow another day if the aircraft positions
+        agree within a kilometre. A true value marks a quick turn and a
+        shared route.
+        A connection can weaken a proposed match to an ordinary aircraft,
+        but never supplies a match on its own.
+        """
+        active = [h for h in self.aliases.values() if h.valid and not h.stale_timing]
+        departures = defaultdict(list)
+        for h in active:
+            for k, f in enumerate(h.flights):
+                if f.origin:
+                    departures[f.origin].append((f.start, h.icao, k))
+        for events in departures.values():
+            events.sort()
+        found = {}
+        checked = set()
+        for h in active:
+            i = h.icao
+            for k, f in enumerate(h.flights):
+                events = departures.get(f.destination)
+                if not events:
+                    continue
+                # An intervening leg on either address breaks this switch.
+                end = f.end + 2 * _DAY_MS
+                if k + 1 < len(h.starts):
+                    end = min(end, h.starts[k + 1])
+                lo = bisect_left(events, (f.end,))
+                hi = bisect_left(events, (end,), lo)
+                for start, j, pos in events[lo:hi]:
+                    if i == j or (i, j) in checked:
+                        continue
+                    other = self.aliases[j]
+                    if pos and other.starts[pos - 1] >= f.start:
+                        continue
+                    if (
+                        start - f.end >= _DAY_MS
+                        and _distance(f, other.flights[pos]) >= 1
+                    ):
+                        continue
+                    checked.update(((i, j), (j, i)))
+                    e = compare(h, other)
+                    if not e or e.implausible_switch:
+                        continue
+                    # A longer stop needs a shared route and plausible
+                    # flight speeds. A small plane and a jet can share a
+                    # hangar and visit the same nearby airports.
+                    if not e.fast and (not e.shared_routes or e.speed_difference > 0.2):
+                        continue
+                    shared_fast = bool(e.fast and e.shared_routes)
+                    for code in (i, j):
+                        found[code] = shared_fast or found.get(code, False)
+        return found
+
+    @cached_property
+    def rapid_alternatives(self) -> frozenset[str]:
+        """Return only quick changes supported by a shared route."""
+        return frozenset(i for i, strong in self.short_connections.items() if strong)
+
     def pairs(self, legs: pl.DataFrame) -> dict[str, set[str]]:
+        # A candidate search omits most aircraft at the same base. Measure
+        # congestion on complete histories, including overlapping flights.
+        # Use the most frequent departure airport and count each active
+        # aircraft once. Resolve ties consistently across batches.
+        bases = (
+            legs.group_by("icao")
+            .agg(
+                pl.len(),
+                pl.col("origin", "category").mode().min(),
+            )
+            .filter(pl.col("len") >= 10)
+            .group_by("origin", "category")
+            .len()
+        )
+        for origin, category, count in bases.iter_rows():
+            if origin and category:
+                self.base_users[origin, category] += count
         endpoints = _endpoints(legs)
         switches = pl.concat(
             [
@@ -693,22 +945,113 @@ class HistoryIndex:
             .agg(pl.col("terminal").any(), pl.len())
             .filter(pl.col("terminal") | (pl.col("len") >= 2))
         )
+        pairs = self._compatible_pairs(legs, candidates)
+        shared = (
+            legs.select("icao", "callsign")
+            .filter(pl.col("callsign").is_in(list(self.by_callsign)))
+            .unique()
+        )
+        for i, s in shared.iter_rows():
+            self.ordinary_by_callsign[s].add(i)
+            pairs[i].update((self.by_callsign[s] & self.aliases.keys()) - {i})
+        if self._shared_routes.height:
+            # Each ordinary ICAO occurs in just one batch. A busy route
+            # can be recognized even if all its other users were rejected
+            # by the timing screen above.
+            candidates = legs.join(
+                self._shared_routes, on=["origin", "destination"], how="semi"
+            )
+            counts = self._routes(candidates).group_by("a", "b").len()
+            for a, b, n in counts.iter_rows():
+                self.route_users[a, b] += n
+        return pairs
+
+    @cached_property
+    def _shared_routes(self) -> pl.DataFrame:
+        """Count ordinary users even when the flight ID changes on renewal."""
+        counts = Counter(
+            r for h in self.aliases.values() if h.specific for r in h.routes
+        )
+        routes = [r for r, n in counts.items() if n >= 2]
+        return pl.DataFrame(
+            routes + [(b, a) for a, b in routes],
+            schema={"origin": pl.String, "destination": pl.String},
+            orient="row",
+        )
+
+    @staticmethod
+    def _routes(legs: pl.DataFrame) -> pl.DataFrame:
+        """A return trip and its outbound leg count as one route."""
+        return (
+            legs.filter(pl.col("origin") != pl.col("destination"))
+            .select(
+                "icao",
+                pl.min_horizontal("origin", "destination").alias("a"),
+                pl.max_horizontal("origin", "destination").alias("b"),
+            )
+            .unique()
+        )
+
+    @cached_property
+    def _alias_routes(self) -> pl.DataFrame:
+        return self._routes(self.legs).rename({"icao": "pia"})
+
+    def route_pairs(
+        self, legs: pl.DataFrame, *, users: Counter | None = None
+    ) -> dict[str, set[str]]:
+        """Nominate histories with at least three distinct shared routes.
+
+        These pairs are for separate scoring with a model trained on the
+        wider search. A route match alone never establishes a change.
+        """
+        shared = self._routes(legs).join(self._alias_routes, on=["a", "b"])
+        if users is not None:
+            # Count all ordinary users, including aircraft eliminated by
+            # time conflicts and users shared with multiple aliases.
+            counts = shared.group_by("a", "b").agg(pl.col("icao").n_unique())
+            for a, b, count in counts.iter_rows():
+                users[a, b] += count
+        pairs = shared.group_by("icao", "pia").len().filter(pl.col("len") >= 3)
+        return self._compatible_pairs(legs, pairs)
+
+    @cached_property
+    def _flight_windows(self) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Screen busy schedules first, then check every remaining interval.
+
+        Expanding thousands of flights across every possible aircraft at
+        a busy airport can consume several gigabytes. Use up to 32 evenly
+        spaced flights to reject obvious conflicts before the full join.
+        Both parts retain the time order needed by the as-of search.
+        """
+        windows = self.legs.select(pl.col("icao").alias("pia"), "start", "end").sort(
+            "end"
+        )
+        step = (pl.len().over("pia") + 31) // 32
+        index = pl.col("pia").cum_count().over("pia") - 1
+        first = windows.select((index % step) == 0).to_series()
+        return windows.filter(first), windows.filter(~first)
+
+    def _compatible_pairs(
+        self, legs: pl.DataFrame, candidates: pl.DataFrame
+    ) -> dict[str, set[str]]:
         # Discard competing schedules before converting millions of rows to
         # Python objects. A single ordinary flight starting strictly before
         # a PIA landing and ending after its takeoff rules out the pair.
         # The exact merge in compare() also checks directly nominated pairs.
         candidates = candidates.select("icao", "pia")
-        if candidates.height:
-            windows = candidates.join(
-                self.legs.select(pl.col("icao").alias("pia"), "start", "end"), on="pia"
-            ).sort("end")
+        ordinary = legs.select(
+            "icao",
+            pl.col("start").alias("departure"),
+            pl.col("end").alias("arrival"),
+        )
+        for intervals in self._flight_windows:
+            if candidates.is_empty() or intervals.is_empty():
+                break
+            # Expand in end-time order instead of sorting the larger join.
+            windows = intervals.join(candidates, on="pia", maintain_order="left")
             conflicts = (
                 windows.join_asof(
-                    legs.select(
-                        "icao",
-                        pl.col("start").alias("departure"),
-                        pl.col("end").alias("arrival"),
-                    ),
+                    ordinary,
                     by="icao",
                     left_on="end",
                     right_on="departure",
@@ -721,16 +1064,10 @@ class HistoryIndex:
                 .select("icao", "pia")
                 .unique()
             )
-            candidates = candidates.join(conflicts, on=["icao", "pia"], how="anti")
+            candidates = candidates.join(
+                conflicts, on=["icao", "pia"], how="anti", maintain_order="left"
+            )
         pairs = defaultdict(set)
         for i, j in candidates.iter_rows():
             pairs[i].add(j)
-        shared = (
-            legs.select("icao", "callsign")
-            .filter(pl.col("callsign").is_in(list(self.by_callsign)))
-            .unique()
-        )
-        for i, s in shared.iter_rows():
-            self.ordinary_by_callsign[s].add(i)
-            pairs[i].update((self.by_callsign[s] & self.aliases.keys()) - {i})
         return pairs

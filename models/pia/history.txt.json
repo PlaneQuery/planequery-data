@@ -1,0 +1,122 @@
+{
+  "aircraft": 18193,
+  "selection_size": 18193,
+  "selection_sha256": "b42ef44704ad80aee824649d2c404b8765bb562459bde8daf7a6676820eaac7c",
+  "model_sha256": [
+    "c55f3ecd9a3b84e5a5cd0cddf6a4377f089637827a73cf3af31a7bc02e4577aa",
+    "3d41799beebf5740eb154fa0d2efa5e036955da705c9fd43e5969beaa642b151"
+  ],
+  "as_of": null,
+  "cohort_size": 1400,
+  "seed": 429871,
+  "rounds": 1,
+  "extended": true,
+  "include_mixed_categories": true,
+  "signatures": "outputs/pia/extended-study/measurements",
+  "cohorts": [
+    {
+      "round": 0,
+      "cohort": 0,
+      "cases": 1400,
+      "pairs": 106063,
+      "positive": 1167,
+      "measured": 13639
+    },
+    {
+      "round": 0,
+      "cohort": 1,
+      "cases": 1400,
+      "pairs": 107562,
+      "positive": 1173,
+      "measured": 13860
+    },
+    {
+      "round": 0,
+      "cohort": 2,
+      "cases": 1400,
+      "pairs": 105789,
+      "positive": 1165,
+      "measured": 14225
+    },
+    {
+      "round": 0,
+      "cohort": 3,
+      "cases": 1400,
+      "pairs": 107470,
+      "positive": 1174,
+      "measured": 14235
+    },
+    {
+      "round": 0,
+      "cohort": 4,
+      "cases": 1400,
+      "pairs": 101082,
+      "positive": 1191,
+      "measured": 13778
+    },
+    {
+      "round": 0,
+      "cohort": 5,
+      "cases": 1400,
+      "pairs": 103195,
+      "positive": 1177,
+      "measured": 13821
+    },
+    {
+      "round": 0,
+      "cohort": 6,
+      "cases": 1400,
+      "pairs": 107147,
+      "positive": 1189,
+      "measured": 13842
+    },
+    {
+      "round": 0,
+      "cohort": 7,
+      "cases": 1400,
+      "pairs": 103529,
+      "positive": 1183,
+      "measured": 14018
+    },
+    {
+      "round": 0,
+      "cohort": 8,
+      "cases": 1400,
+      "pairs": 106629,
+      "positive": 1189,
+      "measured": 13627
+    },
+    {
+      "round": 0,
+      "cohort": 9,
+      "cases": 1400,
+      "pairs": 102164,
+      "positive": 1159,
+      "measured": 13168
+    },
+    {
+      "round": 0,
+      "cohort": 10,
+      "cases": 1400,
+      "pairs": 104771,
+      "positive": 1203,
+      "measured": 14259
+    },
+    {
+      "round": 0,
+      "cohort": 11,
+      "cases": 1400,
+      "pairs": 109939,
+      "positive": 1185,
+      "measured": 14260
+    },
+    {
+      "round": 0,
+      "cohort": 12,
+      "cases": 1393,
+      "pairs": 105799,
+      "positive": 1158,
+      "measured": 13686
+    }
+  ]
+}

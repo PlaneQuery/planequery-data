@@ -2,7 +2,7 @@
 
 import json
 import os
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +30,8 @@ COLUMNS = [
     "ladd",
     "pia",
 ]
+BOUNDARY_HEIGHTS = ("first_baro_altitude_ft", "last_baro_altitude_ft")
+FILES_PER_BATCH = 24
 
 
 def default_flight_root() -> Path:
@@ -90,44 +92,80 @@ def flight_paths(root: Path, start: date | None, end: date | None) -> dict[date,
     return dict(sorted(files.items()))
 
 
+def stage_flights(
+    files: list[Path],
+    staging: Path,
+    *,
+    include: pl.Expr,
+    partition: pl.Expr,
+) -> dict[str, list[Path]]:
+    """Bound the number of inputs opened by each partitioned Parquet write.
+
+    A single lazy scan may buffer much of the source data before the sink
+    writes its first row. Keep all fragments for an address together so
+    flags can still be resolved across the entire observation window.
+    """
+    # Older partitions can lack altitude at the first and last reports.
+    # Permit those omissions without silently filling required flight fields.
+    sources = defaultdict(list)
+    for path in files:
+        schema = pl.read_parquet_schema(path)
+        sources[tuple(k for k in BOUNDARY_HEIGHTS if k in schema)].append(path)
+    heights = [k for k in BOUNDARY_HEIGHTS if any(k in fields for fields in sources)]
+    fragments = defaultdict(list)
+    index = 0
+    for fields, paths in sources.items():
+        optional = [
+            (pl.col(k) if k in fields else pl.lit(None)).cast(pl.Int32).alias(k)
+            for k in heights
+        ]
+        for start in range(0, len(paths), FILES_PER_BATCH):
+            folder = staging / str(index)
+            index += 1
+            batch = paths[start : start + FILES_PER_BATCH]
+            (
+                pl.scan_parquet(batch, hive_partitioning=False)
+                .select(*COLUMNS, *optional)
+                .with_columns(pl.col("icao").str.strip_chars().str.to_lowercase())
+                .filter(pl.col("icao").str.contains("^[a-f0-9]{6}$"), include)
+                .with_columns(part=partition)
+                .sink_parquet(
+                    pl.PartitionBy(folder, key="part", include_key=False),
+                    mkdir=True,
+                    compression="lz4",
+                )
+            )
+            for file in sorted(folder.glob("part=*/*.parquet")):
+                fragments[file.parent.name.removeprefix("part=")].append(file)
+    return dict(sorted(fragments.items()))
+
+
 def prepare(files: dict[date, Path], destination: Path, catalogue: set[str]):
     """Partition by observed ICAO, retaining every leg of each US aircraft."""
     catalogue = {i.strip().lower() for i in catalogue}
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     first, last = min(files), max(files)
-    # Stream once off the source disk. Only one address partition needs
-    # to fit in RAM, even for a multi-year input.
-    observations = (
-        pl.scan_parquet(list(files.values()), hive_partitioning=False)
-        .select(COLUMNS)
-        .with_columns(pl.col("icao").str.strip_chars().str.to_lowercase())
-    )
-    observations = observations.filter(
-        pl.col("icao").str.contains("^[a-f0-9]{6}$")
-        & (pl.col("pia") | pl.col("icao").str.starts_with("a"))
-    )
     parts = destination / "parts"
     parts.mkdir()
     pia = []
     with TemporaryDirectory(dir=destination) as staging:
-        observations.with_columns(
-            pl.col("icao").str.slice(1, 1).alias("part")
-        ).sink_parquet(
-            pl.PartitionBy(staging, key="part", include_key=False),
-            mkdir=True,
-            compression="lz4",
+        fragments = stage_flights(
+            list(files.values()),
+            Path(staging),
+            include=pl.col("pia") | pl.col("icao").str.starts_with("a"),
+            partition=pl.col("icao").str.slice(1, 1),
         )
         # Flags can change across dates. Keep each complete history together,
         # including non-LADD aircraft which can be genuine competitors.
-        for part in sorted(Path(staging).glob("part=*")):
-            frame = pl.read_parquet(part / "*.parquet", hive_partitioning=False)
+        for part, paths in fragments.items():
+            frame = pl.read_parquet(paths, hive_partitioning=False)
             aliases = catalogue | set(frame.filter(pl.col("pia"))["icao"])
             frame = frame.with_columns(
                 pl.col("icao").is_in(sorted(aliases)).alias("pia")
             )
             pia.append(frame.filter("pia"))
             frame.filter(~pl.col("pia")).write_parquet(
-                parts / f"{part.name}.parquet", compression="lz4"
+                parts / f"part={part}.parquet", compression="lz4"
             )
     if not pia:
         raise ValueError("No aircraft in selected caches")
@@ -150,6 +188,15 @@ def prepare(files: dict[date, Path], destination: Path, catalogue: set[str]):
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
+def flight_window(rows, as_of: date | None, since: date | None = None):
+    """Retain complete flights, with both UTC endpoints inside the window."""
+    if as_of:
+        rows = rows.filter(pl.col("landing_time").dt.date() <= as_of)
+    if since:
+        rows = rows.filter(pl.col("takeoff_time").dt.date() >= since)
+    return rows
+
+
 def prepared_parts(prepared: Path) -> list[Path]:
     """Reject incomplete partitions before relying on the absence of a flight."""
     parts = prepared / "parts"
@@ -164,6 +211,21 @@ def prepared_parts(prepared: Path) -> list[Path]:
     return files
 
 
-def batches(prepared: Path):
+def batches(prepared: Path, *, batch_rows: int = 1_000_000):
+    """Limit the size of joins while keeping complete aircraft histories.
+
+    Disk partitions can contain millions of flights. Group the addresses
+    by cumulative flight count in the same order as the solver's per-file
+    sort. A single busy aircraft may exceed the target batch size.
+    """
+    if batch_rows < 1:
+        raise ValueError("Expected a positive flight count per batch")
     for part in prepared_parts(prepared):
-        yield pl.read_parquet(part, hive_partitioning=False)
+        frame = pl.read_parquet(part, hive_partitioning=False)
+        if len(frame) <= batch_rows:
+            yield frame
+            continue
+        counts = frame.group_by("icao").len().sort("icao")
+        group = (pl.col("len").cast(pl.UInt64).cum_sum() - 1) // batch_rows
+        for _, addresses in counts.group_by(group, maintain_order=True):
+            yield frame.filter(pl.col("icao").is_in(addresses["icao"].implode()))

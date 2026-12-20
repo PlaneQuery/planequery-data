@@ -6,10 +6,15 @@ from datetime import UTC, datetime, timedelta
 import polars as pl
 import pytest
 
+from aircraft.registration import n_number_to_icao
 from flights.flight_type import Flight, flights_to_flights_df
 from pia.local import flight_paths, prepare
-from pia.registration_days import registration_days
-from pia.solver import IdentitySolver
+from pia.registration_days import (
+    registration_days,
+    registration_reports,
+    unresolved_observations,
+)
+from pia.solver import IdentitySolver, Policy
 from scripts.pia.evaluate_local import evaluate
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -42,6 +47,107 @@ def records(*observations):
     )
 
 
+def test_conservative_later_call_can_confirm_a_new_certificate():
+    code = n_number_to_icao("N10A")
+    record = {
+        "icao": code,
+        "registration_number": "N10A",
+        "day": day(1),
+        "certificate_issue_date": day(0),
+        "aircraft_manufacturer": "TEST",
+        "aircraft_model": "TYPE",
+        "serial_number": "123",
+        "openairframes_id": "UNIQUE",
+    }
+
+    def selected(*rows, first=0, named=8, count=10, other=None, published=1):
+        legs = [leg(first + 4 * n, "N10A" if n == named else "") for n in range(count)]
+        broadcast = None
+        if named is None:
+            broadcast = pl.DataFrame(
+                {"pia_icao": [ALIAS], "day": [day(32)], "callsign": ["N10A"]}
+            )
+        solver = IdentitySolver(
+            flights_to_flights_df(legs),
+            callsign_observations=broadcast,
+            aircraft_register=pl.DataFrame([{**record, "day": day(published)}, *rows]),
+        )
+        if other:
+            solver.add_batch(flights_to_flights_df([other]))
+        result = solver.resolve()
+        assert result["accepted"].item()
+        assert result["predicted_icao"].item() == code
+        strict = solver.resolve(Policy(conservative=True))
+        assert strict["accepted"].equals(
+            solver.conservative_selection(result)["conservative"]
+        )
+        return strict["accepted"].item()
+
+    assert selected()
+    assert selected({**record, "day": day(20)})
+    assert selected(published=14)
+    assert not selected(published=15)
+    assert not selected(published=-1)
+    assert not selected(first=1)
+    assert not selected(named=0)
+    assert not selected(named=None)
+    assert not selected(count=1, named=0)
+    assert not selected({**record, "certificate_issue_date": day(-90)})
+    assert not selected({**record, "serial_number": "999"})
+    assert not selected(
+        {**record, "icao": n_number_to_icao("N10B"), "registration_number": "N10B"}
+    )
+    assert not selected(other=leg(2, "N10A", code="a00001", pia=False))
+
+
+def test_single_named_flight_needs_a_unique_preexisting_certificate():
+    code = n_number_to_icao("N10A")
+    record = {
+        "icao": code,
+        "registration_number": "N10A",
+        "day": day(-1),
+        "certificate_issue_date": day(-10),
+        "aircraft_manufacturer": "TEST",
+        "aircraft_model": "TYPE",
+        "serial_number": "123",
+        "openairframes_id": "UNIQUE",
+    }
+    flight = leg(0, "N10A")
+
+    def selected(*rows, flights=None, extra=None, other=None):
+        solver = IdentitySolver(
+            flights_to_flights_df(flights or [flight]),
+            callsign_observations=extra,
+            aircraft_register=pl.DataFrame(rows or [record]),
+        )
+        if other:
+            solver.add_batch(flights_to_flights_df([other]))
+        result = solver.resolve(Policy(conservative=True))
+        return result.filter(pl.col("pia_icao") == ALIAS)["accepted"].item()
+
+    assert selected()
+    assert not selected({**record, "day": day(0)})
+    assert not selected({**record, "certificate_issue_date": day(0)})
+    assert not selected({**record, "certificate_issue_date": None})
+    assert not selected({**record, "serial_number": ""})
+    assert not selected(record, {**record, "serial_number": "456"})
+    assert not selected(
+        record,
+        {**record, "icao": n_number_to_icao("N10B"), "registration_number": "N10B"},
+    )
+    assert not selected(flights=[flight, flight])
+    assert not selected(flights=[leg(0, "N10A", category="A0")])
+    assert not selected(flights=[leg(0, "N10A", hour=23)])
+    other_claim = pl.DataFrame(
+        {"pia_icao": [ALIAS], "day": [day(0)], "callsign": ["N10A"]}
+    )
+    assert not selected(extra=other_claim.with_columns(callsign=pl.lit("ABC123")))
+    assert not selected(extra=other_claim.with_columns(pia_icao=pl.lit("a22223")))
+    assert not selected(flights=[leg(0)], extra=other_claim)
+    assert not selected(other=leg(1, "N10A", code="a00001", pia=False))
+    assert not selected(other=leg(0, "N10A", code=code, pia=False))
+
+
 def solve(rows, *, other=(), callsigns=None, plans=None):
     pia = flights_to_flights_df(rows)
     ordinary = flights_to_flights_df(list(other))
@@ -62,6 +168,20 @@ def solve(rows, *, other=(), callsigns=None, plans=None):
     assert choices.equals(before)
     assert set(result["pia_icao"]).isdisjoint(choices.filter("accepted")["pia_icao"])
     return result
+
+
+def test_mixed_aircraft_keep_raw_dates_separate_from_supported_days():
+    rows = [leg(d) for d in (0, 1)] + [leg(d, category="A1") for d in (2, 3)]
+    pia = flights_to_flights_df(rows)
+    plans = records((0, "N1"), (2, "N2")).with_columns(
+        via_route=pl.Series([False, True])
+    )
+    result = IdentitySolver(pia, registration_observations=plans).resolve()
+    claims = unresolved_observations(pia, result, plans=plans, excluded_icaos=set())
+    assert claims.rows() == [
+        (ALIAS, day(0), "a00001", "flight_plan", "mixed_categories")
+    ]
+    assert solve(rows, plans=plans).is_empty()
 
 
 def test_date_specific_evidence_never_extends_to_gaps_or_other_targets():
@@ -127,6 +247,50 @@ def test_no_overnight_extrapolation_or_partial_flight_days():
     result = solve(rows)
     assert result["day"].to_list() == [day(0), day(1)]
     assert result["support_days"].to_list() == [2, 2]
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["valid", "arrival_gap", "unlabelled", "partial", "overlap", "next_alias", "one"],
+)
+def test_direct_departures_count_overnight_flights_once_and_check_both_dates(variant):
+    rows = [
+        leg(0, "N1"),
+        leg(1, "N1"),
+        leg(4, "" if variant == "unlabelled" else "N1A", hour=23.5),
+    ]
+    if variant != "one":
+        rows.append(leg(6, "N1A", hour=23.5))
+    if variant == "partial":
+        rows.append(leg(4, "", hour=15))
+    if variant == "next_alias":
+        rows.extend(
+            [
+                leg(5, "N1A", hour=0.25, code="a33333"),
+                leg(8, "N1A", code="a33333"),
+                leg(9, "N1", code="a33333"),
+            ]
+        )
+    ordinary = flights_to_flights_df(
+        [leg(5, code="a00002", hour=0.25, pia=False)] if variant == "overlap" else []
+    )
+    pia = flights_to_flights_df(rows)
+    plans = records((4, "N1A"), (5, "N1" if variant == "arrival_gap" else "N1A"))
+    solver = IdentitySolver(pia, registration_observations=plans)
+    solver.add_batch(ordinary)
+    decisions = solver.resolve()
+    reports = registration_reports(
+        pia, ordinary.lazy(), decisions, excluded_icaos=set(), plans=plans
+    )
+    assert reports.days.filter(pl.col("pia_icao") == ALIAS)["day"].to_list() == [
+        day(0),
+        day(1),
+    ]
+    legs = reports.named_departures.filter(pl.col("pia_icao") == ALIAS)
+    expected = [0, 1, 4, 6] if variant == "valid" else [0, 1]
+    assert legs["day"].to_list() == list(map(day, expected))
+    assert legs["flight_rows"].sum() == len(expected)
+    assert set(legs["source"]) == {"flight_callsign"}
 
 
 def test_a_conflicting_ordinary_history_or_accepted_alias_cannot_support_a_date():

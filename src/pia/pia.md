@@ -1,226 +1,374 @@
 # Privacy ICAO Address resolution
 
-An assignment maps one observed PIA address to one ordinary aircraft address
-over the selected window. Several aliases can belong to the same aircraft.
-An accepted assignment is a hypothesis about the aircraft, never an owner or
-passenger identification. Conflicting or insufficient evidence is a reason
-to leave an address unresolved.
+The resolver matches a Privacy ICAO Address (PIA) to the ordinary address
+of an aircraft over an observation window. An aircraft can use several
+aliases. The match says nothing about who was on board.
 
 ## Results from the local cache
 
-**The solver assigned 368 of 741 PIA addresses (49.7%) without prior
-mappings.** It assigned 365 of the 664 catalogue addresses with flights
-(55.0%). Those assignments cover 30,760 of 45,156 catalogue flight rows
-(68.1%). A frequent flier contributes more to the last percentage. These
-figures measure coverage. The accuracy of the full set is unknown.
+The full retrospective run assigned **530 of 741 catalogue addresses
+(71.52%)** without seeding the solver with earlier answers. The previous
+version assigned 368 (49.66%) on the same flight window. The gain was
+162 addresses, or 21.86 percentage points. The two versions agreed on
+359 addresses and assigned different aircraft to two others. The full
+run withheld seven earlier answers and resolved 169 more addresses.
 
-The denominator is the fixed catalogue in
-`resources/pia/all_pias_observed_2024-01-01_2026-08-26.csv`. The local
-flight cache covers 1,024 dates from January 1, 2024 through October 23,
-2026, with October 14–16, 2025 missing. The study used 67,426,444 flight
-rows after filtering and 205,866 ordinary addresses. Local filings extend
-through December 10, 2026. Of 118,254 log files, 11 were empty and one
-was unreadable. No gaps were filled from S3. With all sources limited to
-the catalogue date, 366 addresses were assigned (49.4%).
+For uses where a wrong match is expensive, start with `conservative.csv`.
+It keeps 520 catalogue assignments (70.18%) covering 329 distinct ordinary
+addresses. Each of those assignments spans the observed flight history. Both
+output files also contain addresses outside the catalogue. Filter on
+`in_catalogue` to reproduce the counts below.
 
-| Evidence available | Catalogue assignments | Coverage |
-|---|---:|---:|
-| Flight history with PIA callsigns hidden | 246 | 33.2% |
-| Same, with equipment | 272 | 36.7% |
-| Flight files including callsigns | 312 | 42.1% |
-| Flight files and additional ADS-B callsigns | 326 | 44.0% |
-| Previous inputs and equipment | 338 | 45.6% |
-| Previous inputs and direct filings | 357 | 48.2% |
-| Previous inputs and filings matched on multiple days | 366 | 49.4% |
-| All inputs including corroborated sparse filings | 368 | 49.7% |
-
-Of the 368 assignments, 216 came from registrations and 152 from history.
-The archived mapping table had no answer for 204 of them. Another 36
-addresses appeared in flights outside the catalogue. Including those gives
-381 assignments among all 700 addresses with flights (54.4%). A sweep of
-the original flight rows found no simultaneous flights under different
-addresses assigned to the same aircraft.
-
-The **separate inventory** filled 14 gaps from archived records, bringing
-the total to 382 of 741 (51.6%). It also flagged three predictions that
-disagree with at least one archived record. It leaves them unchanged.
-
-The **dated registration report** found partial evidence for 12 unresolved
-addresses on 159 address-days covering 271 flight rows. These observations
-contribute zero whole-address matches to either total above.
-
-| Reason the full history was rejected | Addresses with dated evidence | Address-days | Flight rows |
+| Population | Previous solver | Full run | Conservative selection |
 |---|---:|---:|---:|
-| Conflicting registrations | 8 of 9 | 131 | 210 |
-| Registration contradicted by simultaneous flights | 4 of 9 | 28 | 61 |
+| 741 catalogue addresses | 368 (49.66%) | 530 (71.52%) | 520 (70.18%) |
+| 664 catalogue addresses with flights | 365 (54.97%) | 528 (79.52%) | 520 (78.31%) |
+| 45,156 flights under catalogue addresses | 30,760 (68.12%) | 38,046 (84.25%) | 37,433 (82.90%) |
 
-Three addresses had different supported targets on different dates. These
-observations do not establish why the registration changed.
+Of the addresses with flights, the full run assigned 33/49 with one
+flight, 125/172 with two to nine flights and 370/443 with ten or more.
+The 530 assignments point to 337 distinct ordinary addresses. Just 54 of
+those addresses account for 247 of the assignments. An error on one
+aircraft can therefore affect many PIA addresses.
 
-### How often did a checkable assignment agree?
+The denominator is fixed by
+`resources/pia/all_pias_observed_2024-01-01_2026-08-26.csv`.
+The flight cache has 67,426,444 rows after filtering, with 205,866 ordinary
+addresses over 1,024 UTC departure dates from January 1, 2024 through October 23, 2026.
+October 14–16, 2025 are missing. The run uses local flight plan updates
+through December 10, 2026. An additional 36 PIA addresses appear in flights.
+They participate in inference and conflict checks. Twenty received an
+assignment outside the table.
 
-| Check | Cases | Assigned | Agreed |
+### What limits coverage
+
+Of 77 addresses without any recorded flight, two were assigned from other
+observations. Of the 211 unresolved addresses, **61 have no usable input**.
+Even a perfect match for every address with some usable input could reach
+only 680/741 (91.77%) with these sources. Additional months help when the
+aircraft appears again under an ordinary address, files an identifiable
+plan or makes an observable change. Some radio artifacts, reused addresses
+and conflicting histories cannot support one reliable answer.
+
+### What counts as a match
+
+* `accepted.csv` contains the full set of accepted assignments. Three
+  catalogue rows have `scope_start` and `scope_end`. Each covers all
+  observed flights in that interval. There is conflicting evidence
+  outside it. Never extend a dated assignment to another period.
+  Keeping only unscoped assignments gives **527/741 (71.12%)**.
+* `conservative.csv` excludes the dated rows. It also drops a registration
+  established only by a callsign on fewer than two days unless the original
+  ordinary timeline and the PIA flights show a matching airport change.
+  The filter removes assignments dependent on a withheld supporting alias.
+  It never promotes a runner-up.
+* `diagnostics.csv` records every catalogue address, including
+  abstentions, competing evidence and conservative exclusions. Rejected
+  rows may still show a candidate. Check `accepted` before using it.
+* `overlap_links.csv` contains nine additional single-target links. Raw
+  observations support a change in transmission, but the extracted flights
+  overlap. `registration_changes.csv` separately links four more aliases to
+  aircraft that changed registration. Including both files gives evidence
+  about 543 aliases (73.28%). All 13 stay outside the assignment count.
+* `registration_days.csv`, `handoff_days.csv` and
+  `unresolved_observations.csv` record dated evidence. The last file
+  includes unverified claims and conflicts. Never use a day as a label
+  for an entire history.
+* `metrics.json` records denominators, comparison results, model hashes
+  and policy settings. The interval audit compares original flight rows,
+  including fragments merged during inference. In the full local run
+  none of the 550 accepted assignments, including those outside the
+  catalogue, resulted in overlapping flights under different addresses.
+  This check covered 109,218 flight rows.
+* With sensitivity checks enabled, `change_audit` examines adjacent
+  flights under different addresses in the combined history. Of 2,247
+  such changes, 171 were between two aliases and 2,064 involved the
+  same airport. All changes had positions, and none exceeded the speed
+  limit described below. This does not rule out a wrong match.
+* `first_choices_blocked` repeats the search with every preferred pair
+  forbidden at once. In this separate run the solver abstained on 547
+  addresses and chose three substitutes. The change in the set of
+  available supporting aliases can affect other decisions.
+
+### How to interpret accuracy
+
+Precision is the share of accepted assignments that are correct. Coverage
+is the share of the catalogue receiving an assignment. Achieving 99%
+precision on 530 assignments would allow at most five errors. There is no
+representative answer key for the entire catalogue. The tests below
+measure different risks and reuse some of the same aircraft.
+
+| Evidence used for comparison | Eligible | Assigned | Agreed |
 |---|---:|---:|---:|
-| All filings withheld, checked against unique direct filings | 81 | 57 | 57 |
-| PIA callsigns and filings hidden, checked against unambiguous references | 214 | 120 | 119 |
-| Earliest prediction before a later registration, across six cutoffs | 70 | 39 | 38 |
-| Masked active aircraft, with equipment | 1,200 | 920 | 917 |
-| One to nine flights hidden, with equipment | 1,200 | 622 | 600 |
-| Aircraft with only two to nineteen total flights, with equipment | 1,282 | 297 | 269 |
+| Full run against historical non-graph labels and direct filings | 214 | 194 | 192 |
+| Full run with broadcast registrations added to the comparison | 234 | 215 | 212 |
+| Conservative selection against the expanded comparison | 234 | 210 | 207 |
+| Registrations hidden for a fifth of addresses at a time | 234 | 135 | 134 |
+| Filings and registration callsigns hidden, service callsigns retained | 234 | 135 | 134 |
+| Direct filings, with all filings withheld | 81 | 57 | 57 |
+| Historical labels and direct filings, with all PIA callsigns and filings withheld | 214 | 116 | 116 |
+| Same blind run, also checking hidden registration broadcasts | 234 | 126 | 125 |
 
-The real reference sets overlap and are selective. The last three checks
-simulate address changes on ordinary aircraft. Short histories are harder
-and more prone to false matches. In a separate stress test with the correct
-target forbidden for each of the 214 unambiguous references, the solver
-chose an alternative in 16 cases. A missing ordinary history is a real risk.
+Some historical labels and filings are related to evidence used by the
+full run. Its agreement is descriptive. The expanded comparison has
+another 12 conflicts or invalid references, eight of them assigned.
+The remaining 307 full assignments have no direct comparison. The
+references cover 190 of 233 `registration` assignments, 17 of 149
+`history` assignments and only one of 50 `sequence` assignments.
+The blind run with the expanded comparison set agreed on 99.21% of the tested assignments. Its one-sided
+95% lower limit is 96.29% under independent binomial sampling. The script
+counts disagreements even where the original reference conflicts with
+raw positions. Several aliases can identify the same aircraft and fail
+together. Repeated observations of a registration can repeat an error.
 
-Of 373 unresolved addresses, 233 fell below the score cutoff, 61 had no
-usable input, 34 had no viable candidate, 21 were ambiguous and 24 failed
-conflict or reliability checks. Removing the score and lead thresholds
-raised coverage to 527 of 741 (71.1%). In the callsign-hidden check above,
-disagreements rose from 1 of 120 assignments to 31 of 175. We kept the
-default score of 13 and lead of 4.
+Read the [validation guide](../../scripts/pia/validation.md) for controls
+with known answers, removal of true counterparts, selection criteria and
+historical cutoffs. No individual check establishes precision across the
+whole catalogue.
 
-For a direct comparison with the original solver at `2c63d53f`, four
-one-week windows used the same 360 masked ordinary aircraft and distractors.
-The original made 80 correct and 249 incorrect assignments. The history
-solver made 160 correct and 12 incorrect assignments, abstaining on the
-other 188. These short windows test a different problem from the full
-multi-year catalogue.
+## Run locally
 
-## Reproduce a local run
-
-Use a fresh output directory for each evaluation. Optional reports belong
-to the run that wrote them. The reader selects the
-highest available numeric flight version per UTC day. It leaves missing
-dates alone. The following commands read local files only and do not invoke
-the project's cache population code.
+Run from the repository root. Keep generated reports private. These scripts
+only read local source data and leave gaps unfilled. The settings below
+match this machine. For a fresh study, choose a new `out` directory and run
+the preparation steps first.
 
 ```bash
-export POLARS_MAX_THREADS=4
+umask 077
+export POLARS_MAX_THREADS=3 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 local_data=/mnt/storage2/planequery-data/data
 plan_data=/mnt/storage1/planequery-data/data
-out=outputs/pia/my-run
-umask 077
+out=outputs/pia/extended-study
+prepared="$out/flight/prepared"
+signals="$out/tracked-signals"
+measurements="$out/measurements"
+canonical="$local_data/processed/adsb/parquet_output/source=adsblol/version=6"
+traces="$local_data/raw/adsblol/extract"
+register="$local_data/raw/openairframes/openairframes_faa_2023-08-16_2026-09-29.csv"
+```
 
+### Replay an existing study
+
+```bash
+solve_pia_study() {
+    .venv/bin/python scripts/pia/evaluate_local.py \
+        --study "$out" \
+        --aircraft-register "$register" --trace-root "$traces" \
+        --profile-cache "$out/daily_profiles.parquet" "$@"
+}
+solve_pia_study --output "$out/replay"
+```
+
+`--study` selects the prepared flights, tracked signals, two altitude
+tables, handoff checks on the supplied trace root and the bundled
+`models/pia/history.txt` and `history.signatures.txt`. The profile cache
+holds individual daily equipment samples for an unchanged trace tree.
+Use a new cache if the underlying traces change. Write it from one process at a time. `--skip-sensitivity` omits
+the policy sweeps, the check with preferred pairs blocked and the
+combined travel report. It retains the interval audit and the comparisons
+against reference labels.
+
+```python
+import polars as pl
+
+data = pl.read_csv(
+    "outputs/pia/extended-study/final/diagnostics.csv", infer_schema_length=None
+).filter("in_catalogue")
+flown = data.filter(pl.col("flight_count") > 0)
+for group in (data, flown):
+    print(group["accepted"].sum(), group.height, group["accepted"].mean())
+```
+
+### Which inputs matter
+
+The model can rank candidates from the flights alone, but it also
+screens out some tentative matches. Without daily measurements it made
+fewer assignments than the flight heuristic. The following runs all use
+the same 741 catalogue addresses and carry no prior mappings.
+
+| Inputs available to the resolver | Assigned | Agree with the full run |
+|---|---:|---:|
+| Flight rows, including their callsigns | 346 | 343 |
+| Flight rows and the history model alone | 299 | 299 |
+| Prepared study, without profiles, raw traces or register | 413 | 413 |
+| Prepared study with saved profiles, without raw traces or register | 518 | 518 |
+| Prepared study with saved profiles and register, without raw traces | 524 | 524 |
+| All local inputs | 530 | 530 |
+
+Agreement with the full run measures stability. It provides no independent
+evidence of correctness. The flight-only run agreed with 54/54 assigned
+addresses in the 81 direct filing references. Two other flight-only
+assignments became abstentions with the additional inputs, and one
+changed target after a change in registration.
+
+```bash
+.venv/bin/python scripts/pia/evaluate_local.py \
+    --prepared "$prepared" --check-plans "$signals/registrations.parquet" \
+    --skip-sensitivity --output "$out/ablation/flights"
+.venv/bin/python scripts/pia/evaluate_local.py \
+    --prepared "$prepared" --check-plans "$signals/registrations.parquet" \
+    --history-model models/pia/history.txt \
+    --skip-sensitivity --output "$out/ablation/history"
+```
+
+### Replay without the raw archives
+
+If the original prepared inputs and profiles are still available, an
+offline replay can omit access to the raw traces and the register.
+
+```bash
+.venv/bin/python scripts/pia/evaluate_local.py \
+    --study "$out" --profiles "$out/final/profiles.parquet" \
+    --skip-sensitivity --output "$out/ablation/portable-profiles"
+```
+
+For the `with-register` comparison, add `--aircraft-register "$register"`
+and change the output directory to `"$out/ablation/with-register"`.
+Omit `--profiles` to replay without the equipment samples. The saved
+profiles are specific to the aircraft and time
+window selected in the full run. Use the raw traces when changing the
+date range or reconstructing the profiles. These replays cannot rule out
+simultaneous broadcasts beyond the extracted flight boundaries.
+
+### Build a new study
+
+```bash
 .venv/bin/python scripts/pia/evaluate_local.py \
     --flight-root "$local_data/flights/source=algorithm-nn/adsb_source=adsblol" \
-    --output "$out/flight"
-prepared="$out/flight/prepared"
-signals="$out/signals"
+    --skip-sensitivity --output "$out/flight"
 
 .venv/bin/python scripts/pia/scan_callsigns.py \
-    --canonical-root "$local_data/processed/adsb/parquet_output/source=adsblol/version=6" \
-    --prepared "$prepared" --output "$signals"
+    --canonical-root "$canonical" --prepared "$prepared" --output "$signals"
 
-.venv/bin/python scripts/pia/scan_plans.py \
-    --raw-root "$plan_data/raw/sfdps-logs" --output "$signals" \
-    --prepared "$prepared" --resume
+.venv/bin/python scripts/pia/scan_signatures.py \
+    --prepared "$prepared" --canonical-root "$canonical" \
+    --output "$measurements" --resume --lower-altitudes
 
-.venv/bin/python scripts/pia/evaluate_local.py \
+scan_pia_filings() {
+    .venv/bin/python scripts/pia/scan_plans.py \
+        --prepared "$prepared" --raw-root "$plan_data/raw/sfdps-logs" \
+        --track-traces "$traces" --aircraft-register "$register" --resume "$@"
+}
+scan_pia_filings --output "$signals"
+solve_pia_study --output "$out/final"
+```
+
+The first command also gives a flight-only result. It chooses the highest
+numeric version available per day and partitions complete histories by
+address. The extra scans can take hours. Reuse complete checkpoints only
+with unchanged inputs and extraction code. Read the manifests for dates
+and failures. In `plans.json`, `files` and `days` count paths on disk.
+`readable_files` excludes empty and unreadable files. A readable day
+can have partial coverage. An interrupted gzip file contributes no
+evidence even if the prefix is readable.
+
+### Sources of registration evidence
+
+* `registrations.parquet` requires an address and registration in the
+  same aircraft description. This is the direct filing check.
+* `route_registrations.parquet` matches a specific flight ID, both airports
+  and both actual runway times within 15 minutes of a unique flight. A
+  different explicit address disqualifies an ordinary route match unless
+  it is the allocation corresponding to the registration. Repeated flight
+  updates count as one flight. Require two distinct departure dates and
+  no competing registration.
+* `corroborated_registrations.parquet` stores additional matches requiring
+  supporting evidence from the history or track. This includes sparse
+  filings, verified equipment codes and changes to a filing under one
+  unique flight identifier (GUFI). A planned route alone is insufficient.
+  Track checks compare time-stamped SFDPS reports with the local ADS-B
+  trace. When the reported departure is revised, the two observed
+  legs must establish the name change and agree with the track. A stale
+  registration from the same airframe needs a dated certificate change
+  and compatible flights to support its successor. Conflicts can still
+  cause abstention.
+* `combined_registrations.parquet` contains direct and corroborated
+  observations. Indirect observations have `via_route=true` and appear
+  as `matched_plan`. They depend on the flights and the date window.
+  `filing_links.parquet` supplies candidate links across addresses for
+  a separate history check. Neither source can serve as an independent
+  label for that same run.
+
+### Historical cutoffs and independent checks
+
+Use `--as-of` to limit landings, dated observations and profile samples
+through a UTC day. The catalogue and address partition stay fixed.
+Combined route matches must be regenerated for each cutoff, since a later
+report can either corroborate or contradict an earlier one. Share only
+the compatible daily checkpoints. The scanner fingerprints files, parser,
+aliases and callsign queries. Incomplete days are retried.
+These two replays use the full-window weights. For a comparison against
+future records, use the earlier fit in the validation guide.
+
+```bash
+for through in 2026-08-26 2026-10-24; do
+    scan_pia_filings --as-of "$through" --output "$signals/$through" \
+        --checkpoint-dir "$signals/plan-days"
+    solve_pia_study --as-of "$through" --output "$out/$through" --skip-sensitivity
+done
+
+solve_pia_study --check-plans "$signals/registrations.parquet" \
+    --skip-sensitivity --output "$out/withheld"
+solve_pia_study --hide-callsigns --check-absence --skip-sensitivity \
+    --output "$out/blind"
+
+solve_pia_study --service-callsigns-only --check-absence --skip-sensitivity \
+    --output "$out/service-only"
+
+.venv/bin/python scripts/pia/audit_positions.py \
+    --canonical-root "$canonical" --diagnostics "$out/final/diagnostics.csv" \
+    --registrations "$signals/registrations.parquet" \
     --prepared "$prepared" --callsigns "$signals/callsigns.parquet" \
-    --trace-root "$local_data/raw/adsblol/extract" \
-    --check-plans "$signals/registrations.parquet" --output "$out/withheld"
+    --output "$out/final/positions.json"
 
-.venv/bin/python scripts/pia/evaluate_local.py \
-    --prepared "$prepared" --callsigns "$signals/callsigns.parquet" \
-    --profiles "$out/withheld/profiles.parquet" \
-    --plans "$signals/combined_registrations.parquet" --dated-registrations \
-    --output "$out/final"
+.venv/bin/python scripts/pia/audit_rebroadcasts.py \
+    --prepared "$prepared" --canonical-root "$canonical" --output "$out/radio"
 
-.venv/bin/python scripts/pia/evaluate_local.py \
-    --prepared "$prepared" --hide-callsigns \
-    --trace-root "$local_data/raw/adsblol/extract" \
-    --check-plans "$signals/registrations.parquet" --output "$out/blind-equipment"
+.venv/bin/python scripts/pia/audit_scheduled.py \
+    --prepared "$prepared" --results "$out/final" --bts-root "$local_data/raw/bts" \
+    --airports "$local_data/raw/ourairports/repository/airports.csv" \
+    --output "$out/airline"
 
 .venv/bin/python scripts/pia/local_inventory.py \
     --prepared "$prepared" --results "$out/final" --output "$out/final"
 ```
 
-The first command is sufficient for a flight-only analysis. The subsequent
-sources are optional. Set the two roots to the relevant local caches. A
-single copy of each SFDPS log is sufficient. Scanning the compressed logs
-takes hours on a single disk. With `--resume`, unchanged days without read
-errors can be reused. The callsign and plan manifests record any unreadable
-files. In `plans.json`, `files` and `days` describe the paths found on disk.
-`readable_files` excludes zero-byte files and failed reads. `readable_days`
-counts dates with at least one readable file. A date can have partial coverage.
-An interrupted gzip file contributes no evidence even if its prefix is readable.
+`--check-plans` keeps all filing evidence out of the solve. The blind run
+also removes the PIA callsigns before selecting any profile candidates. It
+can use ordinary callsigns and the timing, positions and equipment of PIA
+flights. It compares the results with archived non-graph records and direct
+filings only after inference. Conflicting labels and aliases without
+flights are ineligible. `withheld_callsigns` reports a separate comparison
+with registrations hidden in flights and broadcasts.
 
-If the prepared files and signals from the study are already on disk, a
-full solve needs only the following command. It writes to a separate
-directory and skips all raw log and trace scans.
+With `--service-callsigns-only`, the third run keeps service flight IDs.
+It withholds registrations, removes filing inputs and disables raw handoff
+checks that can expose the registration.
 
-```bash
-study=outputs/pia/local-study
-umask 077
-POLARS_MAX_THREADS=2 .venv/bin/python scripts/pia/evaluate_local.py \
-    --prepared "$study/flight/prepared" --callsigns "$study/signals/callsigns.parquet" \
-    --profiles "$study/signals/profiles.parquet" \
-    --plans "$study/signals/combined_registrations.parquet" --dated-registrations \
-    --output "$study/replay"
-```
+`blind_controls` repeats inference with each reference pair forbidden.
+The aircraft remains an alternative for other aliases. `--check-absence`
+also removes the complete ordinary histories of all reference targets,
+repeats the search and selects profiles again. Any substitute for one of
+the missing targets counts as an error.
 
-The `withheld` run selects equipment samples without seeing the filings.
-The `final` run reuses those samples. The separate `blind-equipment` run
-reselects them after removing PIA callsigns. This avoids choosing which
-profiles to collect using evidence that is supposed to be hidden.
+`audit_positions.py` checks both the assignments and the reference table
+for observations over 50 km apart within 30 seconds, including comparisons
+between aliases. It also checks consecutive cross-address positions within
+24 hours, allowing 1,500 km/h and a 50 km error allowance. Missing
+comparisons and silence provide no confirmation. `audit_rebroadcasts.py`
+flags likely radio artifacts separately. `audit_scheduled.py` uses
+local BTS reports to check airline movements. These audits leave
+predictions unchanged.
 
-The scanner keeps direct and indirect observations separate.
-
-- `registrations.parquet` requires the PIA address and registration in the
-  same aircraft description tag. Use this file for a withheld check.
-- Passing `--prepared` also produces `route_registrations.parquet`. The
-  scanner groups updates by flight identifier (GUFI) and requires a specific
-  callsign, both airports and both **actual** runway times within 15 minutes
-  of one observed flight. A different explicit address rules out the match
-  unless it is the ordinary allocation of the filed registration. The same
-  registration must match on two distinct takeoff days with no competing
-  registration. This signal depends on the same flights used in inference.
-- `corroborated_registrations.parquet` contains additional matches when
-  there are too few complete reports to meet the two-day rule. The callsign
-  and both airports must still match. When only one actual runway time is
-  available, it must be within two minutes and unique within 15 minutes.
-  Invalid or contradictory times disqualify the report. Even a complete
-  single-day match requires an ordinary flight history and at least three
-  weeks of PIA observations. There must be two or more address changes,
-  every transition must agree on the airport, and at least one must occur
-  within 90 days. Both histories must have reliable timing, no overlap,
-  at least three shared airports and two shared routes. Incomplete reports
-  cannot change an existing two-day match.
-- `combined_registrations.parquet` combines these sources. Both kinds of
-  indirect observations have `via_route=true` and appear as `matched_plan`
-  in the solver diagnostics. The date includes the last observation used
-  for corroboration. These joins depend on the supplied flights. Use the
-  same prepared inputs for the scan and the solver.
-
-Each evaluation writes `accepted.csv`, `diagnostics.csv`, and `metrics.json`.
-Only rows with `accepted=true` are predictions. A proposed address in a rejected
-row is available for debugging, including the reason for abstention. Filter
-by `in_catalogue` to reproduce the fixed denominator. The audit sweeps the
-original flight intervals, including duplicates, and fails if two different
-addresses assigned to the same aircraft have simultaneous flights.
-
-The saved study has 384 rows in `final/accepted.csv`. This includes 16
-addresses outside the catalogue. Use the diagnostics for coverage so that
-the denominator also includes every unresolved address.
-
-```python
-import polars as pl
-
-all_rows = pl.read_csv(
-    "outputs/pia/local-study/final/diagnostics.csv", infer_schema_length=None
-)
-catalogue = all_rows.filter("in_catalogue")
-flown = catalogue.filter(pl.col("flight_count") > 0)
-for population in (catalogue, flown):
-    claimed = population.filter("accepted").height
-    print(f"{claimed}/{population.height} ({claimed / population.height:.1%})")
-```
+The optional inventory uses archived broadcast and ground-control records
+only after scoring. It skips prior graph solutions, conflicting registrations
+and incompatible flight histories. A disagreement with an existing answer
+is flagged in `record_conflict`. Keep `inventory.csv` and `inventory.json`
+separate from the solver score.
 
 ### Registration and timing conflicts on different dates
 
-Use `--dated-registrations` to produce `registration_days.csv` and
+Supply `--aircraft-register` or use `--dated-registrations` to produce `registration_days.csv` and
 `registration_days.json` alongside the main results. The `conflict` field
 records why the whole-address result was withheld. The report considers
 only conflicting registrations and registrations rejected for overlapping
@@ -251,52 +399,48 @@ The report associates a registration with a day. A filing can be logged
 on a different day from its departure. Agreement on a day cannot verify
 each individual flight. Repeated observations may also repeat an error.
 
-### Archived records and validation
+## Solver interfaces
 
-The optional last command builds a **separate inventory** after scoring.
-It keeps each solver decision and fills remaining gaps from the archived
-broadcast and ground-control CSVs only when the records are unambiguous,
-the solver has no conflicting registration, and the available flight
-histories are compatible. A conflict with an existing prediction appears
-in `record_conflict`. It skips prior graph solutions. The resulting
-`inventory.csv` and `inventory.json` include previously supplied answers
-and should never be used to measure the solver's recovery rate.
+### Resolve a prepared study from Python
 
-Use `--hide-callsigns` on the prepared input to measure flight history without
-PIA callsigns. The `blind_controls` check combines the non-graph references,
-original ground-control records and optional withheld plans, excluding
-ambiguous targets and aliases with no flights. It reports agreement and
-then reruns inference with the reference pairs forbidden. This estimates
-how often another answer would be accepted if the reference were unavailable.
-Forbidding a pair leaves that ordinary address available to other aliases.
+`pia.study.load_study` reads the prepared observations and fitted models.
+It has no dependency on earlier predictions or evaluation labels. Use the
+same register and trace directory as the CLI to include all local sources.
+Loading once allows multiple solves with different policies.
 
-Use `--as-of YYYY-MM-DD` to limit landings, dated observations
-and trace samples to that UTC day. That replay retains the fixed catalogue
-and address partition. Undated profile files cannot be used with a cutoff.
-Use `--check-plans` to score against registrations after inference. The CLI
-prevents using the same source as both evidence and a withheld check.
+```python
+from pathlib import Path
 
-For a historical replay, apply the cutoff to **both** the scanner and the
-evaluator. Later reports can confirm or contradict earlier filings. Filtering
-the finished route table by date would lose these earlier states. The scanner
-can rebuild the table from daily checkpoints without decompressing the logs
-again. The input log paths, sizes, modification times, parser, aliases and
-callsign search terms must match the original scan.
+import polars as pl
 
-```bash
-through=2026-08-26
-bounded="$out/$through"
-.venv/bin/python scripts/pia/scan_plans.py \
-    --raw-root "$plan_data/raw/sfdps-logs" --prepared "$prepared" \
-    --as-of "$through" --resume --checkpoint-dir "$signals/plan-days" \
-    --output "$bounded/signals"
-.venv/bin/python scripts/pia/evaluate_local.py \
-    --prepared "$prepared" --callsigns "$signals/callsigns.parquet" \
-    --trace-root "$local_data/raw/adsblol/extract" --as-of "$through" \
-    --plans "$bounded/signals/combined_registrations.parquet" --output "$bounded"
+from pia.local import CATALOGUE
+from pia.solver import Policy
+from pia.study import load_study
+
+root = Path("outputs/pia/extended-study")
+raw = Path("/mnt/storage2/planequery-data/data/raw")
+solver, profiles = load_study(
+    root,
+    trace_root=raw / "adsblol/extract",
+    profile_cache=root / "daily_profiles.parquet",
+    aircraft_register=raw / "openairframes/openairframes_faa_2023-08-16_2026-09-29.csv",
+)
+decisions = solver.resolve(Policy(conservative=True), profiles=profiles)
+catalogue = pl.read_csv(CATALOGUE)["icao"]
+chosen = decisions.filter("accepted", pl.col("pia_icao").is_in(catalogue.implode()))
+print(len(chosen), len(catalogue))
 ```
 
-## Solver interfaces
+The solver returns one decision for each observed address. The evaluator
+also inserts rows for catalogue addresses with no observations. Passing
+`as_of` selects the dated inputs described above. With `since` it uses direct
+filings only. Supply `history_model` to use earlier weights. Neither argument
+changes the training cutoff of an existing model.
+
+### Supply flight histories directly
+
+The example below uses flights alone. The library also accepts the model,
+observations and profiles explicitly.
 
 - `pia.resolver.resolve_pia_mappings(flights)` returns the mapping keyed by the
   original Flight objects, all decisions, and statistics for accepted aliases.
@@ -315,128 +459,146 @@ bounded="$out/$through"
   allows dated callsign comparisons.
 
 ```python
-from pia.solver import IdentitySolver
+from pia.solver import IdentitySolver, Policy
 
 solver = IdentitySolver(pia_flights, excluded_icaos=catalogue)
 for batch in ordinary_flight_batches:
     solver.add_batch(batch)
 decisions = solver.resolve()
 accepted = decisions.filter("accepted")
+strict = solver.resolve(Policy(conservative=True)).filter("accepted")
 ```
 
-The history solver nominates time-compatible airport switches within 90 days
-and pairs that share a specific callsign or registration. It merges both
-timelines to count actual changes of address, repaired discontinuities,
-unexplained airport changes, shared routes, and time gaps. An intervening
-block can repair one break in the other timeline. Each unmatched end
-reduces the number of repairs by one. A block with one matched end out of
-two pays half the additional mismatch penalty. A recurring
-callsign can support a missing boundary only under additional exclusivity
-and route checks. LADD status contributes evidence while other ordinary US
-aircraft remain competitors.
+Pass the same keyword `policy=Policy(conservative=True)` to
+`resolve_pia_mappings` to filter the returned mapping too. Both modes
+preserve the diagnostic columns. To examine both decisions after a
+single solve, use `solver.conservative_selection(decisions)`. This adds
+`conservative` and `conservative_exclusion` without replacing `accepted`.
 
-Flight numbers can move between aircraft. A history has changing numbers
-when at least four distinct specific callsigns have the same two- to
-four-letter prefix before a digit and either of these conditions holds.
+### How the history solver decides
 
-- There is at least one distinct number with that prefix per two flights.
-- The number changes under that prefix on at least half of the transitions
-  between consecutive flights.
+1. Nominate time-compatible airport changes within 90 days, repeated
+   routes and shared specific flight IDs. Keep all ordinary aircraft in
+   the search, including those without a LADD flag. The history model
+   can also consider a pair sharing at least three routes without a
+   qualifying airport change.
+2. Merge the two chronologies. Check for overlapping flights, changes of
+   identity that would require implausible travel, emitter category
+   conflicts and unusually long flight records. The solver can combine
+   compatible fragments of one address. Every original interval remains
+   in the independent audit. At each change of address, allow 10 km of
+   position error plus travel at up to 1,500 km/h. When each address has
+   at least two usable legs over 150 km, use 2.5 times the largest
+   straight-line average speed on either side, with a floor of 500 km/h
+   and a ceiling of 1,500 km/h. An implausible jump can veto a history
+   match even if both airport estimates name the same place.
+3. Score matching changes, repairs to broken trips, gaps, route diversity
+   and equipment. A single route is less persuasive when many alternatives
+   also use it. The `competition_adjustment` column records the discount
+   for a busy route or the bonus for scarce alternatives to a long history
+   with a single common airport. A flight number regularly reassigned
+   inside a fleet can lose all of its callsign weight. If at least three
+   ordinary aircraft share a flight number, one distant airport contact
+   with that number cannot earn the callsign bonus on its own.
+4. For ordinary history matches the default `Policy` requires a score of
+   13 and a lead of 4 over the next candidate or abstention. Local readsb
+   profiles summarize up to six available trace days. A positive equipment
+   adjustment is worth at most 2.5 points at the default weight. Missing
+   profiles contribute zero. A single shared field and one change of
+   address without a shared callsign need a clear lead in the model
+   review, even after a quick turn.
+   Without a model, an isolated history has a separate check. If there
+   are fewer than three shared routes and no equipment support, repeated
+   switches with a missed connection must repair more gaps than they add.
+   If all contacts are at a base and no gap is repaired, require triple
+   the usual margin. With at most two flights on either side, also require
+   a score one margin above the usual threshold. A rapid connection
+   supported by scarce alternatives can still qualify. Registrations,
+   shared flight IDs and matches supported by a second alias follow
+   their own rules.
+5. If two simultaneous aliases compete for the same aircraft, optimize
+   the contested histories together. Their scores are measured relative
+   to abstention (9 with the default cutoffs). For each winner, forbid
+   its pairing and optimize again. The loss in total score is the joint
+   margin. A tie is insufficient. `Policy(joint=False)` retains separate
+   rankings with the final overlap check. Four or more changes with no
+   misses at a competing aircraft, the same base and three shared routes
+   can block a single distant contact. The solver also screens those
+   competitors before fitting a group schedule.
+6. Check extra evidence in stages. A trusted assignment takes precedence,
+   followed by a supported registration. A supporting alias that loses
+   a competition cannot establish the next match. Inspect `reason`,
+   `supporting_alias` and `joint` in the diagnostics. The joint flag can
+   also mark a group of assignments that depend on one another.
 
-If both histories show that pattern for the same prefix, a shared number
-under it earns no callsign points. A lone change of address with a gap of
-24 hours or more cannot establish a match. When comparing two aliases,
-an additional matched switch on the combined timeline can corroborate the
-change. A combined history keeps the changing prefixes of each contributor.
+A direct registration can identify an ordinary allocation without a
+flight under that address. If the address does appear, a conflicting
+flight interval blocks the registration. A reported registration can be
+mistyped, stale, reassigned to another aircraft, or the number allocated
+to the PIA address itself. The solver checks for competing explanations
+and can leave the result unresolved. A score on a registration row
+describes the available history evidence. Some registrations have none.
 
-The `competition_adjustment` column shows how the other plausible histories
-affect this score. The solver counts them after all batches arrive. It counts
-only supported histories with nonnegative raw scores and reliable timing.
-There are two adjustments when the histories share no specific callsign.
+### Evidence from several addresses
 
-- For one shared route, subtract half the natural logarithm of the number
-  of plausible histories that share any of the alias's routes. A count of
-  zero or one has no effect. Multiple distinct shared routes are stronger
-  evidence and keep their full score.
-- A single switch with only one shared airport already costs four points.
-  If the alias spans at least three weeks, remove the additional penalty
-  for fewer than ten ordinary flights. Give up to `log(10)` extra points
-  when few alternatives remain. With at least ten ordinary histories in
-  the input, one plausible history receives the full bonus and ten or more
-  receive none. For a smaller input the bonus is capped at the logarithm of
-  the number of ordinary histories examined. Brief aliases retain the
-  ordinary length penalty and receive no scarcity bonus.
+An ordinary aircraft can change addresses repeatedly. The resolver uses
+several checks to avoid making one weak assignment the basis for another.
 
-A unique, usable US registration can identify an allocation even when the
-ordinary aircraft never appears in the flight cache. The resolver excludes
-known aliases and example registrations, checks observed intervals, and
-withholds contradictory evidence. Multiple broadcast registrations need a
-separate strong history result, at least two matching address changes and
-at least three shared airports. Every usable filed registration must agree
-with the chosen target. A registration may be stale or mistyped. It does
-not prove who operated the aircraft.
+* **Shared flight IDs.** Repeated service calls, exclusive use, visits to
+  the same outstation, matched changes and equipment can connect successive
+  aliases. A shared route or a single recurring number is weak evidence at
+  a busy base. `corroboration.py` collects proposals before applying them.
+  Conflicting proposals cause abstention. Dependent groups must survive
+  the overlap check together.
+* **Sequences.** `sequences.py` and `sequence_fit.py` reconstruct a
+  chronology when numerous short aliases fill gaps in the same schedule.
+  A mixed-integer optimization prices a change only between adjacent
+  flights. It checks the loss when a winning assignment is forbidden.
+  Acceptance requires repeated contacts with a supported ordinary history
+  and evidence away from frequent airports. `excursions.py` can then
+  check short missing trips against the settled sequence.
+* **Fleets.** Aircraft sharing an operator may use the same routes and
+  equipment. `fleet.py` checks whether the competing schedules can coexist.
+  `altimetry.py` compares dated offsets of geometric and barometric
+  altitude relative to nearby aircraft. It can reject persistent differences
+  and disambiguate some otherwise similar pairs. Weather, maintenance
+  and sensor changes limit how far this evidence can be extrapolated.
+* **Physical transitions.** `handoffs.py` verifies short changes in flight
+  against position, elapsed time, track, speed, altitude and transponder
+  settings. Shared parking requires corroboration. `overlaps.py` also
+  checks intersecting extracted flights. These links are reported outside
+  the ordinary assignment list.
+* **Simultaneous transmissions.** Aircraft can keep reporting a position
+  while taxiing after the extractor has ended a flight. On UTC days with
+  flight endpoints under both addresses, `track_conflicts.py` checks direct
+  ADS-B tracks. It compares positions at most two seconds apart and requires
+  separation above 5 km three times at least 15 seconds apart. This check
+  includes pairs of aliases assigned to one ordinary address. An assignment
+  rejected this way receives `conflicting_tracks`. An explicit dependent
+  assignment receives `conflicting_support`. The check leaves trusted inputs
+  intact and never promotes another candidate. It needs `handoff_traces`,
+  which the local study sets from `--trace-root` for the full run.
+* **Registration history.** `airframes.py` uses dated aircraft fields in
+  the local register. A certificate event needs supporting chronology,
+  actual flights and equipment checks in `renewals.py`. A change in
+  registration on one airframe is a different problem from choosing
+  one ordinary address. `transfers.py` reports those links separately.
 
-A second alias can change directly to or from a strongly supported first
-alias. The solver needs an observed ordinary history and evidence connecting
-it to the first alias. At the default settings it accepts either of these
-sources.
+### History and equipment models
 
-- A direct filing suffices. A broadcast registration needs at least two
-  matching changes of address, two shared routes, a score of 17 and a lead
-  of 4. A route-based filing alone cannot support a second alias.
-- When no registered history is available for that aircraft, an independent
-  match needs a raw score of at least 17, an adjusted score of 21, a lead of
-  8, a matching change of address, three shared airports and a shared route.
-  A negative equipment adjustment rules it out.
+The optional LightGBM models are trained by concealing portions of ordinary
+flight histories. The fitting inputs contain measurements of histories,
+switches, competitors, routes and equipment. No aircraft identifier or
+prior mapping is a model feature. `history_model.py` adds candidate pairs
+with at least three shared routes to the search. `signature_model.py`
+compares daily summaries of navigation reporting, speed, altitude and
+climb performance. Both models score candidates before acceptance rules
+are applied. Missing days are common.
 
-The second alias must share two routes with the first and have a matching
-transition within 90 days, with no intervening ordinary flight. Every
-boundary must match both in the pairwise comparison and on the combined
-timeline. The weaker score plus any equipment adjustment must reach 17
-for a registration or 21 for an independent history match. A negative
-adjustment blocks the link. An independent history match cannot displace
-an accepted ordinary match scoring at least 17. Proposals compete with the
-ordinary candidates. Every alias that contributed to a combined history
-must retain the same identity and have no supporting alias of its own.
-If a contributor is displaced, the solver rebuilds the timeline without
-it and recomputes the scores and margins, including those of runners-up.
-
-The `supporting_alias` column identifies these matches. To measure their
-contribution, disable either or both sources with
-`Policy(use_registered_histories=False, use_history_anchors=False)`.
-The `registered_history_changes` and `history_anchor_changes` metrics each
-disable one source and count added, removed and changed answers.
-
-Daily files occasionally contain overlapping portions of the same observation
-across midnight. The history calculation preserves the union of those
-intervals for a given address. It requires matching categories and either
-a day-long record or compatible positions and the same nonempty callsign.
-This operation never combines different addresses.
-Day-long cache extensions can also create spurious sequences of airport
-changes. When at least three records and a strict majority of a history
-last 20 hours or more while their endpoints are less than 250 km apart,
-that history cannot establish a match. Its score still counts against
-competing candidates. Removing it altogether could make the next candidate
-look conclusive. The intervals still count in checks against registrations.
-
-History decisions require a score of at least 13 and a lead of at least 4
-over the runner-up or abstention. `Policy` exposes both cutoffs and the
-equipment weight. Scores measure evidence and have no probability calibration.
-Local readsb profiles summarize up to six trace days for each plausible address.
-The default half weight limits the bonus for matching equipment to 2.5
-points. Missing profiles contribute zero.
-
-If two simultaneous aliases compete for the same aircraft, the solver
-optimizes all affected choices together. A compatible trusted assignment
-or direct registration takes priority. Each contested history contributes
-its score above the abstention value (9 with the default cutoffs). For
-each winning pair, the solver forbids that pair and optimizes again. Its
-margin is the loss in total score. A tie is insufficient for acceptance.
-The `joint` column marks decisions affected by competition. Use
-`Policy(joint=False)` to compare independent rankings with the same
-final overlap check. For a registration decision, a recorded score describes
-the available history evidence. A direct registration can also be accepted
-when there is no history score.
+A model can screen an isolated history match or support an additional
+match. Registrations, the history heuristic, the model and sequence
+optimization have different evidence requirements. Interpret `score` and
+`margin` with `reason`. None is a calibrated confidence percentage.
 
 ### Exact candidate graphs
 
@@ -453,76 +615,3 @@ after reoptimization. Its mapping omits identities below the margin threshold
 (default 1,000 link-score units). The returned links still describe the best
 graph before filtering. Known assignments are fixed and have no inferred
 margin. Graph margins and history scores use different scales.
-
-### Validation
-
-```bash
-OUTPUT_DIR="$out/test-env" .venv/bin/python -m pytest -q tests/pia --ignore=tests/pia/test_pia.py \
-    tests/aircraft tests/data_engineering/flights/test_flight_type.py \
-    tests/flights/test_grouped_adsb_match.py
-
-.venv/bin/python scripts/pia/masked_benchmark.py --prepared "$prepared" \
-    --save-selection "$out/development.parquet"
-.venv/bin/python scripts/pia/masked_benchmark.py --prepared "$prepared" \
-    --exclude "$out/development.parquet" --seed 67351 --count 1600 \
-    --save-selection "$out/holdout.parquet"
-.venv/bin/python scripts/pia/validate_rotations.py --prepared "$prepared" \
-    --selection "$out/holdout.parquet"
-.venv/bin/python scripts/pia/validate_rotations.py --prepared "$prepared" \
-    --selection "$out/holdout.parquet" --hide-filing
-```
-
-The offline tests include exhaustive enumeration of small graph optima.
-The older `test_pia.py` integration harness uses the project's cache loaders
-and may request missing data. The local evaluator is the reproducible
-offline path for the real dataset.
-
-The local study includes the exclusion lists used to keep the two final
-1,200-aircraft checks separate from development and each other. To replay
-those exact checks on the same cache, use the following commands. The
-trace samples are selected separately for each mask.
-
-```bash
-study=outputs/pia/local-study
-traces=/mnt/storage2/planequery-data/data/raw/adsblol/extract
-export POLARS_MAX_THREADS=2
-umask 077
-
-.venv/bin/python scripts/pia/masked_benchmark.py \
-    --prepared "$study/flight/prepared" --trace-root "$traces" \
-    --count 1200 --seed 819703 --exclude "$study/mask_before_validation.parquet"
-
-.venv/bin/python scripts/pia/masked_benchmark.py \
-    --prepared "$study/flight/prepared" --trace-root "$traces" --sparse \
-    --count 1200 --seed 227119 --exclude "$study/mask_before_validation_sparse.parquet"
-```
-
-The masked benchmark selects ordinary histories with 20 to 1,400 flights
-over at least 120 days. It hides a prefix, suffix, interior block, rotating
-blocks, or a block with randomly missing flights. It removes identity fields
-and all original copies of masked flights while retaining the other aircraft
-as alternatives. The second solve forbids each correct pair. Every remaining
-assignment in that run is a false match. Use `--non-ladd` for a different
-population. With `--trace-root`, the benchmark excludes UTC dates touched
-by both identities before sampling equipment. That exclusion also applies
-to overnight flights.
-
-Two options measure the effect of limited data.
-
-- `--sparse` hides one to nine flights from the same active population.
-  The size groups describe the **hidden** flights.
-- `--low-activity` selects histories with two to nineteen **total** flights
-  and no minimum timespan. It splits each history once at a random boundary
-  and masks either the prefix or the suffix. Each side retains at least
-  one observation.
-
-The rotation test divides each eligible schedule into thirds. One end keeps
-the ordinary address, the middle gets a synthetic filing, and the other end
-is completely masked. It uses only registrations actually broadcast in
-the ordinary block and strips identifying fields from both aliases. The
-reported outcome pertains only to the completely masked end. The test
-repeats the comparison after forbidding the true target of each masked
-alias so that an incorrect backup assignment is visible. With
-`--hide-filing`, the same schedules have both aliases fully masked.
-This isolates the value of independent history matches. The script
-also reports results for the middle aliases separately.

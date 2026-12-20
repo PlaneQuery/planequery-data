@@ -17,7 +17,7 @@ from tempfile import NamedTemporaryFile
 import polars as pl
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 from aircraft import registration as faa
 from pia import filed_routes
@@ -88,22 +88,23 @@ def _chunks(stream, include_routes):
 
 
 def _read_file(item):
-    path, aliases, calls = item
+    path, aliases, calls, index_calls = item
     try:
         # A zero-byte placeholder looks like a successful empty stream to
         # gzip.open. It supplies no observations and is not a complete log.
         if not path.stat().st_size:
-            return Counter(), set(), f"{path}: empty file"
+            return Counter(), set(), set(), f"{path}: empty file"
         with gzip.open(path, "rb") as f:
             rows = Counter()
             updates = set()
+            names = set() if index_calls else None
             for block in _chunks(f, bool(calls)):
                 rows.update(observations(block, aliases))
                 if calls:
-                    updates.update(filed_routes.updates(block, calls))
-        return rows, updates, None
+                    updates.update(filed_routes.updates(block, calls, names))
+        return rows, updates, names or set(), None
     except (OSError, EOFError, zlib.error) as exc:
-        return Counter(), set(), f"{path}: {exc}"
+        return Counter(), set(), set(), f"{path}: {exc}"
 
 
 def log_days(raw_root: Path) -> dict[date, list[Path]]:
@@ -127,6 +128,7 @@ def write_observations(
     *,
     readable_days: int,
     corroborated: list | None = None,
+    links: pl.DataFrame | None = None,
 ):
     n = sum(len(paths) for paths in days.values())
     if not n or len(errors) == n:
@@ -144,6 +146,8 @@ def write_observations(
     )
     keys = ["day", "pia_icao", "registration"]
     result.sort(keys).write_parquet(output / "registrations.parquet")
+    if links is not None:
+        links.write_parquet(output / "filing_links.parquet")
     if matched is not None:
         routes = pl.DataFrame(matched, schema=result.schema, orient="row")
         routes.sort(keys).write_parquet(output / "route_registrations.parquet")
@@ -169,6 +173,7 @@ def write_observations(
                 "unreadable": errors,
                 "addresses": result["pia_icao"].n_unique(),
                 "route_pairs": len(matched) if matched is not None else None,
+                "address_links": len(links) if links is not None else None,
                 "corroborated_pairs": len(corroborated)
                 if corroborated is not None
                 else None,
@@ -180,12 +185,19 @@ def write_observations(
 
 
 def _checkpoint(
-    folder: Path, d: date, paths: list[Path], aliases: set[str], calls: set[bytes]
+    folder: Path,
+    d: date,
+    paths: list[Path],
+    aliases: set[str],
+    calls: set[bytes],
+    *,
+    index_calls=False,
 ) -> Path:
     """Invalidate a completed day if the input, parser or address list changed."""
     digest = hashlib.sha256(Path(__file__).read_bytes())
     digest.update(Path(faa.__file__).read_bytes())
     digest.update(Path(filed_routes.__file__).read_bytes())
+    digest.update(bytes([index_calls]))
     digest.update(json.dumps(sorted(aliases)).encode())
     digest.update(b" ".join(sorted(calls)))
     for path in paths:
@@ -206,7 +218,19 @@ def scan(
     prepared: Path | None = None,
     as_of: date | None = None,
     checkpoint_dir: Path | None = None,
+    track_traces: Path | None = None,
+    aircraft_register: Path | None = None,
 ):
+    if aircraft_register and (not track_traces or not aircraft_register.is_file()):
+        raise ValueError(
+            "Equipment checks require a local aircraft register and track traces"
+        )
+    if track_traces and (
+        not prepared or not (prepared / "parts").is_dir() or not track_traces.is_dir()
+    ):
+        raise ValueError(
+            "Track checks require prepared flights and a local trace directory"
+        )
     days = log_days(raw_root)
     if as_of:
         days = {d: files for d, files in days.items() if d <= as_of}
@@ -221,11 +245,17 @@ def scan(
         # scan. This allows reuse of the raw updates. Only flights that
         # have landed by the cutoff can participate in a route match.
         routes = filed_routes.Routes(flights, aliases)
+        if track_traces:
+            from pia.plan_tracks import self_calls
+
+            for day, names in self_calls(flights).items():
+                routes.calls[day].update(names)
     cache = checkpoint_dir or output / "plan-days"
     if resume:
         cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     records = []
     updates = []
+    reported_calls = {}
     errors = []
     readable_days = len(days)
     with ProcessPoolExecutor(
@@ -233,11 +263,16 @@ def scan(
     ) as pool:
         for d, paths in days.items():
             calls = routes.calls.get(d, set()) if routes else set()
+            index_calls = bool(track_traces and calls)
             checkpoint = (
-                _checkpoint(cache, d, paths, aliases, calls) if resume else None
+                _checkpoint(cache, d, paths, aliases, calls, index_calls=index_calls)
+                if resume
+                else None
             )
             if checkpoint and checkpoint.is_file():
-                counts, reports = json.loads(checkpoint.read_text())
+                counts, reports, names = json.loads(checkpoint.read_text())
+                if index_calls:
+                    reported_calls[d] = set(names)
                 records.extend((d, *row) for row in counts)
                 updates.extend((d, filed_routes.Update(*row)) for row in reports)
                 print(f"{d} reused {len(paths)} logs", flush=True)
@@ -245,13 +280,17 @@ def scan(
             previous_errors = len(errors)
             daily = Counter()
             reports = set()
-            for rows, partial, error in pool.map(
-                _read_file, ((f, aliases, calls) for f in paths)
+            names = set()
+            for rows, partial, seen, error in pool.map(
+                _read_file, ((f, aliases, calls, index_calls) for f in paths)
             ):
                 daily.update(rows)
                 reports.update(partial)
+                names.update(seen)
                 if error:
                     errors.append(error)
+            if index_calls:
+                reported_calls[d] = names
             if len(errors) - previous_errors == len(paths):
                 readable_days -= 1
             print(
@@ -265,12 +304,15 @@ def scan(
             updates.extend((d, row) for row in reports)
             if checkpoint and len(errors) == previous_errors:
                 with NamedTemporaryFile(mode="w", dir=cache, delete=False) as tmp:
-                    json.dump([counts, sorted(reports)], tmp)
+                    json.dump([counts, sorted(reports), sorted(names)], tmp)
                 Path(tmp.name).replace(checkpoint)
     if as_of and flights is not None:
         landed = flights.filter(pl.col("landing_time").dt.date() <= as_of)
         routes = filed_routes.Routes(landed, aliases)
     matched = routes.registrations(updates) if routes else None
+    links = routes.address_links(updates) if routes else None
+    if as_of and links is not None:
+        links = links.filter(pl.col("day") <= as_of)
     if as_of and matched:
         matched = [row for row in matched if row[0] <= as_of]
     corroborated = None
@@ -281,6 +323,34 @@ def scan(
         corroborated = routes.corroborated_registrations(
             updates, ordinary, {row[1] for row in matched}
         )
+        corroborated.extend(
+            routes.persistent_registrations(
+                updates, ordinary, {row[1] for row in matched + corroborated}
+            )
+        )
+        if track_traces:
+            from pia.airframes import read_register
+            from pia.plan_tracks import equipment_queries, queries
+            from scripts.pia.track_plans import verify
+
+            found = {row[1] for row in matched + corroborated}
+            requested = queries(routes, ordinary, updates, found)
+            register = (
+                read_register(aircraft_register, as_of) if aircraft_register else None
+            )
+            requested.extend(
+                equipment_queries(routes, ordinary, updates, found, register=register)
+            )
+            corroborated.extend(
+                verify(
+                    routes.flights,
+                    requested,
+                    days,
+                    track_traces,
+                    workers,
+                    reported_calls,
+                )
+            )
         if as_of:
             corroborated = [row for row in corroborated if row[0] <= as_of]
     write_observations(
@@ -292,6 +362,7 @@ def scan(
         matched,
         readable_days=readable_days,
         corroborated=corroborated,
+        links=links,
     )
 
 
@@ -300,6 +371,16 @@ if __name__ == "__main__":
     parser.add_argument("--raw-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument(
+        "--track-traces",
+        type=Path,
+        help="Use local readsb traces to check filings against SFDPS surveillance tracks",
+    )
+    parser.add_argument(
+        "--aircraft-register",
+        type=Path,
+        help="Use a local FAA register to check explicit equipment codes with --track-traces",
+    )
     parser.add_argument(
         "--prepared", type=Path, help="Also match filed routes to prepared PIA flights"
     )
@@ -330,4 +411,6 @@ if __name__ == "__main__":
         prepared=args.prepared,
         as_of=args.as_of,
         checkpoint_dir=args.checkpoint_dir,
+        track_traces=args.track_traces,
+        aircraft_register=args.aircraft_register,
     )

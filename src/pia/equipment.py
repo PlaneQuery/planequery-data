@@ -29,6 +29,19 @@ def _mode(values):
     return max(votes, key=votes.get, default=None)
 
 
+def _peak(values: list[float], total: int) -> float:
+    """A single bad report should not dominate several days of flying.
+
+    Use the lower 99th percentile of the day's valid samples. Keep the
+    maximum on very short traces where trimming would discard too much.
+    A long trace with only a few readings of this field is unreliable.
+    """
+    if len(values) < 5:
+        return max(values, default=0.0) if total < 50 else 0.0
+    values.sort()
+    return values[99 * (len(values) - 1) // 100]
+
+
 def daily_profile(path: Path) -> Profile | None:
     """Read a single local trace. Missing or malformed files supply no evidence."""
     try:
@@ -36,19 +49,24 @@ def daily_profile(path: Path) -> Profile | None:
     except (OSError, EOFError, ValueError, zlib.error):
         return None
     rows = document.get("trace") if isinstance(document, dict) else None
+    return profile_from_rows(rows)
+
+
+def profile_from_rows(rows: list | None) -> Profile | None:
+    """Summarize an already decoded day of observations."""
     if not isinstance(rows, list) or not rows:
         return None
     metadata = []
-    speed = height = 0.0
+    speeds, heights = [], []
     for row in rows:
         if not isinstance(row, list) or len(row) < 5:
             continue
         if len(row) > 8 and isinstance(row[8], dict):
             metadata.append(row[8])
-        if isinstance(row[4], (int, float)) and isfinite(row[4]):
-            speed = max(speed, row[4])
-        if isinstance(row[3], (int, float)) and isfinite(row[3]):
-            height = max(height, row[3])
+        if isinstance(row[4], (int, float)) and isfinite(row[4]) and row[4] > 0:
+            speeds.append(row[4])
+        if isinstance(row[3], (int, float)) and isfinite(row[3]) and row[3] > 0:
+            heights.append(row[3])
     return Profile(
         *(
             _mode(m[key] for m in metadata if isinstance(m.get(key), int))
@@ -56,8 +74,8 @@ def daily_profile(path: Path) -> Profile | None:
         ),
         sum("nav_modes" in m for m in metadata) > 1,
         sum("nav_qnh" in m for m in metadata) > 1,
-        speed,
-        height,
+        _peak(speeds, len(rows)),
+        _peak(heights, len(rows)),
     )
 
 

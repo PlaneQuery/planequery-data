@@ -61,6 +61,62 @@ def test_identification_must_belong_to_same_xml_flight():
     assert not updates(first.replace(b"actual", b"estimated"), {b"ABC42"}).pop().arrival
 
 
+def test_filed_address_links_require_separate_flights_and_keep_conflicts():
+    days = [FIRST + timedelta(days=i) for i in range(3)]
+    routes = Routes(pl.DataFrame([flight(d) for d in days]), set())
+    rows = [(d, report(d)._replace(address="a33333")) for d in days]
+    assert routes.address_links(rows[:2] * 3).is_empty()
+    assert not routes.registrations(rows)
+    link = routes.address_links(rows + rows).row(0, named=True)
+    assert link == {
+        "day": days[-1],
+        "pia_icao": "a22222",
+        "filed_icao": "a33333",
+        "registered_icao": "a00001",
+        "departures": 3,
+        "dates": 3,
+        "precise": 3,
+    }
+    day, row = rows[0]
+    assert routes.address_links(
+        rows + [(day, row._replace(address="a44444"))]
+    ).is_empty()
+    for changes in ({"registration": "N2"}, {"arrival": ""}, {"destination": "KCCC"}):
+        assert routes.address_links(
+            [(day, row._replace(**changes)), *rows[1:]]
+        ).is_empty()
+    late = [(d, r._replace(arrival=f"{d}T15:03:00Z")) for d, r in rows]
+    assert routes.address_links(late).is_empty()
+
+
+def test_filed_address_can_be_an_old_alias_or_its_own_registration():
+    days = [FIRST + timedelta(days=i) for i in range(3)]
+    routes = Routes(pl.DataFrame([flight(d) for d in days]), {"a00001"})
+    for reg in ("", "N1"):
+        rows = [
+            (d, report(d)._replace(address="a00001", registration=reg)) for d in days
+        ]
+        assert routes.address_links(rows)["registered_icao"].to_list() == [None]
+    for address in ("a22222", "invalid"):
+        rows = [(d, report(d)._replace(address=address)) for d in days]
+        assert routes.address_links(rows).is_empty()
+    # Only an actual prior PIA identifier may fill a missing address.
+    missing = [(d, report(d)) for d in days]
+    assert routes.address_links(missing)["filed_icao"].to_list() == ["a00001"]
+    ordinary = Routes(routes.flights, set())
+    assert ordinary.address_links(missing).is_empty()
+    assert routes.address_links(
+        [(d, row._replace(address="a33333")) for d, row in missing]
+    )["registered_icao"].to_list() == ["a00001"]
+
+
+def test_supplementary_identifier_index_does_not_supply_observations():
+    reported = set()
+    other = xml(SECOND).replace(b"ABC42", b"N123")
+    assert updates(xml(FIRST) + other, {b"ABC42"}, reported) == {report(FIRST)}
+    assert reported == {"N123"}
+
+
 def test_merge_partial_updates_only_for_one_flight_and_require_two_days():
     routes = Routes(pl.DataFrame([flight(FIRST), flight(SECOND)]), set())
     a, b = report(FIRST), report(SECOND)
@@ -122,6 +178,116 @@ def test_exclude_other_aliases_ambiguous_flights_and_conflicting_updates():
     assert not routes.registrations(
         rows + [(FIRST, report(FIRST)._replace(gufi="other", registration="N2"))]
     )
+
+
+def _stable_flights():
+    return [flight(FIRST + timedelta(days=10 * n)) for n in range(10)]
+
+
+def _persistent(aliases, rows, *, ordinary=None, matched=None):
+    if ordinary is None:
+        ordinary = [flight(FIRST, icao="a55555", callsign="other")]
+    return Routes(pl.DataFrame(aliases), set()).persistent_registrations(
+        rows, pl.LazyFrame(ordinary), matched or set()
+    )
+
+
+def test_stable_call_can_confirm_partial_filing_only_on_another_flight():
+    aliases = _stable_flights()
+    last = FIRST + timedelta(days=90)
+    one = (FIRST, report(FIRST))
+    second = (last, report(last)._replace(arrival=""))
+    revised = (last, second[1]._replace(destination="KCCC"))
+    rows = [one, second, revised]
+    assert _persistent(aliases, rows * 2) == [(last, "a22222", "N1", 2)]
+    assert not _persistent(aliases, [one, revised])
+    assert not _persistent(aliases, [one, (FIRST, one[1]._replace(gufi="repeat"))])
+    assert not _persistent(aliases[:-1], rows)
+    assert not _persistent(aliases, rows, matched={"a22222"})
+    # A later competing claim, even without actual times, vetoes this rule.
+    contrary = report(SECOND)._replace(registration="N2", arrival="", departure="")
+    assert not _persistent(aliases, [*rows, (SECOND, contrary)])
+    assert not _persistent(
+        aliases, [*rows, (SECOND, contrary._replace(address="a00001"))]
+    )
+    assert not _persistent(
+        aliases, [*rows, (last, second[1]._replace(callsign="NEW45"))]
+    )
+
+
+def test_amended_destination_needs_a_separately_filed_stop():
+    aliases = _stable_flights() + [
+        flight(SECOND, takeoff_airport_ident="KBBB", landing_airport_ident="KDDD")
+    ]
+    arrival = report(FIRST)._replace(address="a00001", departure="", arrival="")
+    departure = report(SECOND)._replace(
+        address="a00001", origin="KBBB", destination="KCCC", arrival=""
+    )
+
+    def attempt(one=arrival, two=departure):
+        return _persistent(aliases, [(FIRST, one), (SECOND, two)])
+
+    assert attempt() == [(FIRST + timedelta(days=90), "a22222", "N1", 2)]
+    assert not attempt(one=arrival._replace(address=""))
+    assert not attempt(one=arrival._replace(destination="KFFF"))
+    assert not attempt(one=arrival._replace(arrival=f"{FIRST}T12:00:00Z"))
+    assert not attempt(two=departure._replace(gufi=arrival.gufi))
+    assert not attempt(two=departure._replace(departure=f"{SECOND}T13:01:01Z"))
+    assert not attempt(two=departure._replace(registration="N2"))
+    assert not attempt(two=departure._replace(address="a00002"))
+
+
+@pytest.mark.parametrize(
+    "case", ["shared", "changed", "ordinary", "active", "ambiguous"]
+)
+def test_persistent_filing_requires_an_exclusive_call_and_absent_history(case):
+    aliases = _stable_flights()
+    last = FIRST + timedelta(days=90)
+    rows = [(FIRST, report(FIRST)), (last, report(last)._replace(arrival=""))]
+    ordinary = None
+    if case == "shared":
+        aliases.append(flight(SECOND, icao="a33333"))
+    elif case == "changed":
+        aliases.append(flight(SECOND, callsign="NEW45"))
+    elif case == "ordinary":
+        ordinary = [flight(SECOND, icao="a33333", callsign=" abc42 ")]
+    elif case == "active":
+        ordinary = [flight(SECOND, icao="a00001", callsign="N1")]
+    else:
+        # Even the better of two plausible departures cannot win.
+        aliases.append(
+            flight(
+                last, takeoff_time=aliases[-1]["takeoff_time"] + timedelta(minutes=10)
+            )
+        )
+    assert not _persistent(aliases, rows, ordinary=ordinary)
+
+
+def test_connected_partial_flights_must_agree_on_both_airport_pairs():
+    aliases = _stable_flights()
+    after = aliases[0]["landing_time"] + timedelta(hours=1)
+    aliases.append(
+        flight(
+            FIRST,
+            takeoff_airport_ident="KBBB",
+            landing_airport_ident="KCCC",
+            takeoff_time=after,
+            landing_time=after + timedelta(hours=1),
+        )
+    )
+    one = report(FIRST)._replace(arrival="")
+    onward = one._replace(
+        gufi="next", origin="KBBB", destination="KCCC", departure=f"{FIRST}T16:05:00Z"
+    )
+
+    def run(other):
+        return _persistent(aliases, [(FIRST, one), (FIRST, other)])
+
+    assert run(onward) == [(FIRST + timedelta(days=90), "a22222", "N1", 2)]
+    assert not run(onward._replace(origin="KXXX"))
+    assert not run(onward._replace(gufi=one.gufi))
+    assert not run(onward._replace(departure=f"{FIRST}T16:07:00Z"))
+    assert not run(onward._replace(address="a99999"))
 
 
 def _alternating_histories(span=28):
@@ -191,6 +357,39 @@ def test_partial_runway_observations_cannot_override_conflicts(change):
     assert not routes.corroborated_registrations(
         plans, pl.DataFrame(ordinary).lazy(), set()
     )
+
+
+def test_one_boundary_needs_precise_address_and_sustained_route_agreement():
+    # A sustained schedule changes address once. The new address is
+    # broadcasting a flight number, with one precise departure on file.
+    def sector(k, code):
+        start = FIRST + timedelta(days=3 * k)
+        return flight(
+            start,
+            icao=code,
+            callsign="ABC42" if k >= 0 else "",
+            takeoff_airport_ident=("KAAA", "KBBB", "KCCC")[k % 3],
+            landing_airport_ident=("KAAA", "KBBB", "KCCC")[(k + 1) % 3],
+        )
+
+    alias = pl.DataFrame([sector(k, "a22222") for k in range(12)])
+    ordinary = pl.DataFrame([sector(k, "a00001") for k in range(-12, 0)]).lazy()
+    routes = Routes(alias, set())
+    plan = report(FIRST)._replace(address="a00001", arrival="")
+
+    def run(*plans):
+        return routes.corroborated_registrations(
+            [(FIRST, row) for row in plans], ordinary, set()
+        )
+
+    assert run(plan) == [(FIRST + timedelta(days=33), "a22222", "N1", 1)]
+    assert not run(plan._replace(address=""))
+    assert not run(plan._replace(address="a00002"))
+    assert not run(plan._replace(departure=f"{FIRST}T13:02:01Z"))
+    # Two GUFIs reporting the same takeoff do not corroborate each other.
+    duplicate = report(FIRST)._replace(gufi="second")
+    assert not run(report(FIRST), duplicate)
+    assert not run(plan, duplicate._replace(registration="N2"))
 
 
 @pytest.mark.parametrize(

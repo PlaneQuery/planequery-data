@@ -48,15 +48,28 @@ def supplement(
         pl.col("in_catalogue")
         & ~pl.col("accepted")
         & pl.col("reason").is_in(
-            ["weak_evidence", "ambiguous", "no_candidate", "no_input"]
+            [
+                "weak_evidence",
+                "ambiguous",
+                "no_candidate",
+                "no_input",
+                "uncertain_history",
+            ]
         )
         & (pl.col("registration_candidates").fill_null(0) == 0)
     )
-    extra = {
-        i: next(iter(records[i]))
-        for i in unassigned["pia_icao"]
-        if i in records and len(records[i]) == 1
-    }
+    extra = {}
+    for i, reason, tentative in unassigned.select(
+        "pia_icao", "reason", "predicted_icao"
+    ).iter_rows():
+        candidates = records.get(i, {})
+        if len(candidates) != 1:
+            continue
+        real = next(iter(candidates))
+        # This history passed the initial score and margin but lacked
+        # independent confirmation. Never replace it with a different lead.
+        if reason != "uncertain_history" or tentative == real:
+            extra[i] = real
 
     # Reject a new pairing if its chronology or aircraft category conflicts
     # with the ordinary address or any other alias of the same aircraft.
@@ -112,6 +125,14 @@ def supplement(
         },
         orient="row",
     )
+    if {"scope_start", "scope_end"} <= set(result.columns):
+        inventory = inventory.join(
+            result.select("pia_icao", "scope_start", "scope_end"),
+            on="pia_icao",
+            how="left",
+            maintain_order="left",
+            validate="1:1",
+        )
     # Include out-of-catalogue assignments when checking physical collisions.
     audit = audit_intervals(
         prepared,

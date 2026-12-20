@@ -3,6 +3,8 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from itertools import pairwise
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import networkx as nx
 import polars as pl
@@ -13,6 +15,9 @@ from pia.equipment import Profile
 from pia.graph import FlightLinkCandidate, create_graph_from_candidates
 from pia.history import canonical_icao
 from pia.solver import IdentitySolver, Policy
+
+if TYPE_CHECKING:
+    from pia.history_model import HistoryModel
 
 
 def _keys(airport_id, ident):
@@ -250,8 +255,6 @@ def _flight_frame(flights: list[Flight]) -> pl.DataFrame:
         "interesting",
         "aircraft_type",
         "aircraft_description",
-        "first_baro_altitude_ft",
-        "last_baro_altitude_ft",
         "first_geom_altitude_ft",
         "last_geom_altitude_ft",
         "first_message_time",
@@ -268,6 +271,12 @@ def resolve_pia_mappings(
     *,
     callsign_observations: pl.DataFrame | None = None,
     registration_observations: pl.DataFrame | None = None,
+    aircraft_register: pl.DataFrame | None = None,
+    filing_links: pl.DataFrame | None = None,
+    altitude_observations: pl.DataFrame | None = None,
+    lower_altitude_observations: pl.DataFrame | None = None,
+    handoff_traces: Path | None = None,
+    history_model: "HistoryModel | None" = None,
     excluded_icaos: set[str] | None = None,
     profiles: dict[str, Profile] | None = None,
     policy: Policy | None = None,
@@ -276,6 +285,8 @@ def resolve_pia_mappings(
 
     The second frame includes rejected proposals and their reasons. Only the
     accepted rows contribute to the mapping and the third frame.
+    Pass Policy(conservative=True) to withhold date-limited matches,
+    unconfirmed single-day callsigns and decisions relying on either.
     """
     aliases = (
         {f.icao for f in flights if f.pia}
@@ -301,6 +312,12 @@ def resolve_pia_mappings(
         known_mapping=known_pia_mappings,
         callsign_observations=callsign_observations,
         registration_observations=registration_observations,
+        aircraft_register=aircraft_register,
+        filing_links=filing_links,
+        altitude_observations=altitude_observations,
+        lower_altitude_observations=lower_altitude_observations,
+        handoff_traces=handoff_traces,
+        history_model=history_model,
         excluded_icaos=excluded_icaos,
     )
     batch = []
