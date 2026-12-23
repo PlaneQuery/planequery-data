@@ -197,6 +197,54 @@ def _group_plan(
     }
 
 
+def _lookup_populations(path: Path) -> dict[str, pl.DataFrame]:
+    everything = assignments(path, include_outside=True)
+    catalogue = assignments(path)
+    data = pl.read_csv(path, infer_schema=False)
+    flag = data["timeline_compatible"].str.to_lowercase()
+    if not flag.is_in(["true", "false"]).fill_null(False).all():
+        raise ValueError("Missing timeline compatibility flag")
+    timelines = catalogue.filter(
+        pl.col("pia_icao").is_in(data.filter(flag == "true")["pia_icao"].implode())
+    )
+    return {
+        "catalogue": catalogue,
+        "catalogue_timelines": timelines,
+        "including_outside": everything,
+    }
+
+
+def _retained_report(groups, results, retained: Path) -> dict:
+    """Apply the original test to a release that only withholds assignments.
+
+    Removing rows cannot increase the *number* of errors. A failing subset
+    also fails the original 99% target if the integer error budget is the
+    same. Require the original group's entire review, including any removed
+    members. Never choose a smaller sample or alter an existing plan.
+    """
+    subset = _lookup_populations(retained)
+    survivors = subset["including_outside"].select("pia_icao")
+    report = {}
+    for key, original in groups.items():
+        rows = subset[key]
+        expected = original.join(survivors, on="pia_icao", how="semi")
+        if _digest(rows) != _digest(expected):
+            raise ValueError(
+                "Retained lookups must preserve assignments, scopes and group membership"
+            )
+        enough = bool(len(rows)) and len(rows) // 100 == len(original) // 100
+        report[key] = {
+            "population": len(rows),
+            "population_sha256": _digest(rows),
+            "removed": len(original) - len(rows),
+            "original_max_errors": len(original) // 100,
+            "max_errors": len(rows) // 100,
+            "original_bound_applies": enough and results[key]["sufficient_sample"],
+            "passed": enough and results[key]["passed"],
+        }
+    return report
+
+
 def lookup_groups(
     rows: pl.DataFrame,
     output: Path,
@@ -205,6 +253,7 @@ def lookup_groups(
     prior: Path,
     *,
     answers: Path | None = None,
+    retained: Path | None = None,
 ) -> dict:
     """Check the recommended exports within one complete identity audit.
 
@@ -213,6 +262,9 @@ def lookup_groups(
     original draw and all subsequent additions in the same answer file.
     Each test is marginal. The three tests do not establish a joint bound.
     """
+    if retained is not None and answers is None:
+        # A subset comparison is read-only, even before independent review.
+        answers = output / "sample.csv"
     original = frozen_baseline(baseline, prior)
     first = _review(original, prior, prior / "sample.csv")
     initial = json.loads((prior / "plan.json").read_text())
@@ -227,24 +279,13 @@ def lookup_groups(
         raise ValueError("Expected the original assignments, sample and every addition")
     if answers is None and not (first["missing"].all() and review["missing"].all()):
         raise ValueError("Freeze the lookup groups before entering any answers")
-    all_rows = assignments(lookups, include_outside=True)
-    if all_rows.join(
-        rows, on=[*KEYS, "predicted_icao"], how="anti", nulls_equal=True
-    ).height:
+    groups = _lookup_populations(lookups)
+    if (
+        groups["including_outside"]
+        .join(rows, on=[*KEYS, "predicted_icao"], how="anti", nulls_equal=True)
+        .height
+    ):
         raise ValueError("Lookups must be a subset of the complete identity export")
-    catalogue = assignments(lookups)
-    data = pl.read_csv(lookups, infer_schema=False)
-    flag = data["timeline_compatible"].str.to_lowercase()
-    if not flag.is_in(["true", "false"]).fill_null(False).all():
-        raise ValueError("Missing timeline compatibility flag")
-    timelines = catalogue.filter(
-        pl.col("pia_icao").is_in(data.filter(flag == "true")["pia_icao"].implode())
-    )
-    groups = {
-        "catalogue": catalogue,
-        "catalogue_timelines": timelines,
-        "including_outside": all_rows,
-    }
     frozen = {}
     result = {}
     for name, group in groups.items():
@@ -262,7 +303,10 @@ def lookup_groups(
             f.write("\n")
     elif not path.is_file() or frozen != json.loads(path.read_text()):
         raise ValueError("Missing or changed frozen lookup groups")
-    return _report(review) | {"lookup_groups": result}
+    report = _report(review) | {"lookup_groups": result}
+    if retained is not None:
+        report["retained_groups"] = _retained_report(groups, result, retained)
+    return report
 
 
 if __name__ == "__main__":
@@ -302,13 +346,24 @@ if __name__ == "__main__":
         metavar=("UNCONTESTED", "ORIGINAL_ASSIGNMENTS", "ORIGINAL_AUDIT"),
         help="Freeze the recommended subsets of an existing complete identities audit, or check those subsets with --answers",
     )
+    parser.add_argument(
+        "--retained-lookups",
+        type=Path,
+        help="Check a smaller release against the original frozen --lookup-groups review",
+    )
     args = parser.parse_args()
+    if args.retained_lookups and not args.lookup_groups:
+        parser.error("--retained-lookups requires --lookup-groups")
     rows = assignments(args.assignments, include_outside=args.include_outside)
     if args.lookup_groups:
         if args.extend:
             parser.error("Extend the full audit before freezing lookup groups")
         report = lookup_groups(
-            rows, args.audit, *args.lookup_groups, answers=args.answers
+            rows,
+            args.audit,
+            *args.lookup_groups,
+            answers=args.answers,
+            retained=args.retained_lookups,
         )
     elif args.answers:
         report = check(rows, args.audit, args.answers)

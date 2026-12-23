@@ -15,6 +15,7 @@ from aircraft.registration import n_number_to_icao
 from flights.flight_type import Flight, flights_to_flights_df
 from pia.equipment import Profile, combine_profiles, compatibility, daily_profile
 from pia.history import compare, histories, prepare_history
+from pia.local import missing_flight_days
 from pia.resolver import resolve_pia_mappings
 from pia.solver import IdentitySolver, Policy
 from scripts.pia import evaluate_local
@@ -670,6 +671,30 @@ def test_travel_audit_includes_direct_alias_changes_and_missing_positions(tmp_pa
         audit_changes(prepared, result, since=DAY + timedelta(days=1))["changes"] == 0
     )
     assert audit_changes(prepared, result.head(1))["implausible_travel"] == 0
+
+
+def test_calendar_uses_all_departures_before_filtering_histories(tmp_path):
+    raw = tmp_path / "local"
+    save(raw, 1, 2, [flight("a12345", 0), flight("a23456", 24, pia=True)])
+    save(raw, 3, 2, [])
+    save(raw, 4, 2, [flight("a34567", 72)])
+    prepared = tmp_path / "prepared"
+    prepare(flight_paths(raw, None, None), prepared, set())
+    second, third = date(2026, 1, 2), date(2026, 1, 3)
+    assert missing_flight_days(prepared) == {second, third}
+    # A midnight flight filed in a neighboring partition supplies the
+    # missing day's departure, while the empty day remains a gap.
+    run = IdentitySolver(
+        pl.read_parquet(prepared / "pia.parquet"),
+        missing_flight_days=missing_flight_days(prepared),
+    )
+    for batch in batches(prepared):
+        run.add_batch(batch)
+    assert run._missing_days == {(third - date(1970, 1, 1)).days}
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "manifest.json").write_text(json.dumps({"missing_days": [str(second)]}))
+    assert missing_flight_days(legacy) == {second}
 
 
 def test_missing_file_never_triggers_cache_population(tmp_path):

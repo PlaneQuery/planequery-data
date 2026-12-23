@@ -84,12 +84,17 @@ def relay_candidates(queries: pl.DataFrame, legs: pl.DataFrame) -> dict[str, set
     return candidates
 
 
+def possible_common_service(a: History) -> bool:
+    """Necessary conditions on one side of a common-service comparison."""
+    return bool(a.specific) and not a.changing_designators and len(a.routes) >= 10
+
+
 def common_service(a: History, b: History) -> bool:
     """Restrict gap checks to spatially similar, non-scheduled histories."""
     return (
         a.category == b.category
         and bool(a.specific & b.specific)
-        and not a.changing_designators
+        and possible_common_service(a)
         and not b.changing_designators
         and a.base == b.base
         and len(a.routes.keys() & b.routes.keys()) >= 10

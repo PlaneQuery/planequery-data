@@ -6,8 +6,9 @@ chronological path per inferred aircraft and supports exact score margins.
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
+from datetime import date, datetime
 from functools import cached_property
 from itertools import chain, combinations
 from math import log
@@ -86,6 +87,7 @@ from pia.overlaps import (
     identity_matches,
     landing_queries,
     overlap_links,
+    possible_common_service,
     relay_candidates,
 )
 from pia.path_cover import prepare_cover, solve_component
@@ -117,6 +119,7 @@ from pia.typed_changes import AircraftTypes
 from pia.visits import Visit, remote_visit
 
 MINIMUM_SCORE_MARGIN = 1000
+_PERIOD_CHECKS = {"history", "model_history", "service_change"}
 
 
 def _validate_seeds(index: FlightIndex, known: Mapping[str, str]) -> None:
@@ -294,7 +297,12 @@ def _canonical_mapping(mapping: Mapping[str, str] | None) -> dict[str, str]:
 
 
 class IdentitySolver:
-    """Batchable inference. No labels, network requests or registry I/O by default."""
+    """Batchable inference. No labels, network requests or registry I/O by default.
+
+    Use missing_flight_days for known gaps in the whole UTC flight feed.
+    A day with any observed departure cannot count as missing. Leave
+    the collection empty for sampled or individual aircraft histories.
+    """
 
     _assessment_cache: tuple[HistoryModel, dict[str, Assessment]] | None = None
 
@@ -314,6 +322,7 @@ class IdentitySolver:
         history_model: HistoryModel | None = None,
         collect_model_pairs: bool = False,
         excluded_icaos: set[str] | None = None,
+        missing_flight_days: Collection[date] = (),
     ):
         extra = defaultdict(set)
         if callsign_observations is not None:
@@ -358,6 +367,12 @@ class IdentitySolver:
                     self._filing_dates[i, j].add(stamp)
         pia = canonical_flights(pia)
         self.index = HistoryIndex(pia, extra)
+        self._missing_days: set[int] = set()
+        for day in missing_flight_days:
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise TypeError("Expected UTC dates for missing flight days")
+            self._missing_days.add((day - date(1970, 1, 1)).days)
+        self._record_departures(pia)
         self.heights = boundary_heights(pia)
         self.circuits: list[tuple[Evidence, tuple[Leg, Leg, Leg]]] = []
         aliases = self.index.aliases
@@ -654,6 +669,29 @@ class IdentitySolver:
             if target != code and (days >= 2 or target in certificates):
                 self._other_broadcasters.add(target)
 
+    def _record_departures(self, frame: pl.DataFrame) -> None:
+        if self._missing_days and not frame.is_empty():
+            observed = frame["takeoff_time"].dt.epoch("ms") // 86_400_000
+            self._missing_days.difference_update(observed.unique())
+
+    def _check_rivals(self, alias: History) -> bool:
+        return (
+            bool(self.renewals)
+            and len(alias.flights) >= 20
+            and len(alias.specific) == 1
+        )
+
+    @cached_property
+    def _overlap_calls(self) -> set[str]:
+        """Retain all users of a flight ID needed to check a failed comparison."""
+        calls = set()
+        for a in self.index.aliases.values():
+            if self._check_rivals(a) or (
+                self.handoff_traces is not None and possible_common_service(a)
+            ):
+                calls.update(a.specific)
+        return calls
+
     def add_batch(self, frame: pl.DataFrame):
         """Add complete ordinary histories. Splitting one ICAO can hide conflicts."""
         if frame.is_empty():
@@ -667,6 +705,7 @@ class IdentitySolver:
         if not self.index.aliases:
             if self._registration_calls:
                 self._check_registration_calls(prepare_history(frame))
+            self._record_departures(frame)
             self.seen.update(ids)
             return
         legs = prepare_history(frame)
@@ -677,6 +716,7 @@ class IdentitySolver:
             rows = legs.filter(pl.col("icao").is_in(sorted(anchors)))
             for h in histories(rows):
                 seeded[h.icao] = self._seeded_anchor(h.icao, h.flights)
+        self._record_departures(frame)
         self.seen.update(ids)
         self._airborne.clear()
         self._assessment_cache = None
@@ -707,6 +747,18 @@ class IdentitySolver:
         previous.update(c.previous for c in self.filing_changes.values())
         previous.update(self.filing_changes)
         rows = legs.filter(pl.col("icao").is_in(list(needed)))
+        rows = self.index.comparison_rows(
+            rows,
+            pairs,
+            routes,
+            retain=(
+                previous
+                | self.registered_codes
+                | relays.keys()
+                | set(chain.from_iterable(self.targets.values()))
+            ),
+            overlap_calls=self._overlap_calls,
+        )
         for h in chain(histories(rows), seeded.values()):
             if h.icao not in seeded and conflicting_identity(h, self.excluded):
                 self._conflicting_ordinary.add(h.icao)
@@ -749,9 +801,8 @@ class IdentitySolver:
                 evidence = compare(a, h)
                 if (
                     evidence is None
-                    and self.renewals
                     and h.icao not in seeded
-                    and len(a.flights) >= 20
+                    and self._check_rivals(a)
                     and concurrent_user(a, h)
                 ):
                     self.simultaneous_users[alias].add(h.icao)
@@ -1616,6 +1667,7 @@ class IdentitySolver:
             profile_weight=policy.profile_weight,
             minimum_margin=policy.minimum_sequence_margin,
             recurring=recurring,
+            missing_days=tuple(sorted(self._missing_days)),
         )
         for i, (e, gain, margin, adjustment) in additions.items():
             choices[i] = Decision(
@@ -2170,6 +2222,53 @@ class IdentitySolver:
                 return "ambiguous_registration_period"
         return None
 
+    def _nearby_registration(
+        self,
+        targets: Mapping[str, str],
+        reasons: Mapping[str, str],
+        required: Mapping[str, str],
+    ) -> set[str]:
+        """Check whether two aliases could belong on one side of a change."""
+        if self._periods is None:
+            return set()
+
+        def connected(e: Evidence) -> bool:
+            return (
+                e.matches == e.switches
+                and (e.shared_routes >= 2 or e.shared_callsigns > 0)
+                and not (e.stale_timing or e.unconfirmed_stop or e.implausible_switch)
+            )
+
+        aliases = self.index.aliases
+        rejected = set()
+        for subject, witness in self._periods.closer_aliases(targets, aliases):
+            if subject in required or witness in required or self.targets.get(subject):
+                continue
+            if reasons[subject] not in _PERIOD_CHECKS:
+                continue
+            anchor = targets[witness]
+            if reasons[witness] != "history":
+                sources = self.registration_sources.get(witness, {})
+                if reasons[witness] != "registration" or not any(
+                    anchor in sources.get(key, ())
+                    for key in ("callsign", "flight_plan")
+                ):
+                    continue
+            # Use only the ordinary comparison, without credit for any
+            # inferred assignment, profile adjustment or joint ranking.
+            direct = next(
+                (e for e in self.evidence.get(witness, ()) if e.real == anchor), None
+            )
+            if (
+                direct
+                and connected(direct)
+                and history_score(direct) >= Policy.minimum_score
+                and (link := compare(aliases[subject], aliases[witness]))
+                and connected(link)
+            ):
+                rejected.add(subject)
+        return rejected
+
     def registration_exclusions(
         self, selected: pl.DataFrame, *, diagnostics: pl.DataFrame | None = None
     ) -> dict[str, str]:
@@ -2181,6 +2280,8 @@ class IdentitySolver:
         only observations supplied to the solver. Callsign-only registrations
         also need corroboration when ordinary aircraft share the number or
         the register and observed histories point to a change of address.
+        A pair of consecutive aliases between registrations may still fit
+        the same address. Withhold the doubtful match without reassigning it.
         """
         sources = self.registration_sources
         targets = dict(selected.select("pia_icao", "predicted_icao").iter_rows())
@@ -2210,7 +2311,7 @@ class IdentitySolver:
             ):
                 withheld[alias] = reason
             elif (
-                reasons[alias] in {"history", "model_history", "service_change"}
+                reasons[alias] in _PERIOD_CHECKS
                 and self._periods is not None
                 and target not in self.seed_legs
                 and alias in self.index.aliases
@@ -2227,6 +2328,22 @@ class IdentitySolver:
         )
         for alias in unsupported(targets.keys() - withheld.keys(), required):
             withheld[alias] = "withheld_support"
+        # Only surviving timeline assignments can challenge a neighbour.
+        # Freeze the evidence before removing any challenged assignments.
+        if self._periods is not None and self._periods.previous:
+            compatible = selected
+            if "timeline_compatible" in selected:
+                compatible = selected.filter("timeline_compatible")
+            remaining = {
+                i: targets[i]
+                for i in compatible["pia_icao"]
+                if i not in withheld and targets[i] not in self.seed_legs
+            }
+            if extra := self._nearby_registration(remaining, reasons, required):
+                for alias in extra:
+                    withheld[alias] = "ambiguous_registration_period"
+                for alias in unsupported(targets.keys() - withheld.keys(), required):
+                    withheld[alias] = "withheld_support"
         return withheld
 
     def conservative_selection(

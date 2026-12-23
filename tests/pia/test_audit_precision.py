@@ -124,6 +124,84 @@ def test_filtered_lookup_audit_preserves_the_entire_review(tmp_path):
         lookup_groups(*args, answers=answers)
 
 
+def test_retained_groups_never_redraw_or_erase_a_sampled_error(tmp_path):
+    full = pl.DataFrame(
+        {
+            "pia_icao": [f"{i:06x}" for i in range(101)],
+            "predicted_icao": "a000aa",
+            "scope_start": None,
+            "scope_end": None,
+            "in_catalogue": True,
+            "timeline_compatible": True,
+        }
+    )
+    # One sampled assignment and 100 additions make this review exhaustive.
+    initial = tmp_path / "base.csv"
+    lookups = tmp_path / "lookups.csv"
+    smaller = tmp_path / "smaller.csv"
+    verified = tmp_path / "answers.csv"
+    prior = tmp_path / "prior"
+    current = tmp_path / "complete"
+    full.head(1).write_csv(initial)
+    full.write_csv(lookups)
+    full.slice(1).reverse().write_csv(smaller)
+    base = assignments(initial)
+    rows = assignments(lookups)
+    draw(base, prior)
+    extend(rows, current, base, prior)
+    args = rows, current, lookups, initial, prior
+    with pytest.raises(ValueError, match="frozen lookup groups"):
+        lookup_groups(*args, retained=smaller)
+    assert not (current / "lookup-groups.json").exists()
+    lookup_groups(*args)
+    frozen = {f: f.read_bytes() for f in current.iterdir()}
+
+    def inspect(answers=None):
+        return lookup_groups(*args, retained=smaller, answers=answers)[
+            "retained_groups"
+        ]["catalogue"]
+
+    assert not inspect()["passed"]
+    answer = pl.read_csv(current / "sample.csv", infer_schema=False).with_columns(
+        verified_icao=pl.lit("a000aa")
+    )
+    answer.write_csv(verified)
+    result = inspect(verified)
+    assert result["population"] == 100 and result["removed"] == 1
+    assert result["passed"] and result["original_bound_applies"]
+    assert result["max_errors"] == result["original_max_errors"] == 1
+    # Dropping below 100 requires a stronger guarantee on the number of errors.
+    full.slice(2).write_csv(smaller)
+    result = inspect(verified)
+    assert not result["original_bound_applies"] and not result["passed"]
+    assert result["max_errors"] == 0
+    full.head(0).write_csv(smaller)
+    assert not inspect(verified)["passed"]
+    full.slice(1).write_csv(smaller)
+    answer.with_columns(
+        verified_icao=pl.when(pl.col("pia_icao") == "000000")
+        .then(pl.lit("bc0123"))
+        .otherwise("verified_icao")
+    ).write_csv(verified)
+    assert not inspect(verified)["passed"]
+    answer.filter(pl.col("pia_icao") != "000000").write_csv(verified)
+    with pytest.raises(ValueError, match="sample"):
+        inspect(verified)
+    assert all(f.read_bytes() == old for f, old in frozen.items())
+    for edit in [
+        {"scope_end": "2026-10-23"},
+        {"in_catalogue": False},
+        {"predicted_icao": "a000ab"},
+        {"timeline_compatible": False},
+        {"pia_icao": "ab0001"},
+    ]:
+        full.head(1).with_columns(**{k: pl.lit(v) for k, v in edit.items()}).write_csv(
+            smaller
+        )
+        with pytest.raises(ValueError, match="preserve"):
+            inspect()
+
+
 @pytest.mark.parametrize("n", [1, 20, 99, 100, 200, 520, 521, 530, 531, 741])
 def test_smallest_zero_error_sample(n):
     size = required_sample(n)

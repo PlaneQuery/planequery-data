@@ -12,6 +12,7 @@ from itertools import groupby, pairwise
 from typing import NamedTuple
 
 import numpy as np
+from networkx.utils import UnionFind
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_array
 
@@ -207,3 +208,78 @@ class SequenceFit:
             i: r for (i, r), var in self._index.items() if result.x[var] > 0.5
         }
         return Fit(assignments, (round(-result.fun) - self._offset) / _SCALE)
+
+
+class JointFit:
+    """Fit competing timelines and score removals exactly.
+
+    The initial assignment always uses the full model. For a removal
+    only the score matters, so a tie between optima is harmless. First
+    relax the constraint that an alias can go to only one aircraft.
+    Each timeline then has a known optimum from screening, except the
+    one affected by the removal. Their sum is an upper bound.
+
+    If no two chosen assignments share an alias, that bound is attained.
+    Otherwise, merge the groups in conflict and solve them with all
+    internal constraints. Every merge reduces the number of groups.
+    """
+
+    def __init__(
+        self,
+        timelines: Mapping[str, Timeline],
+        transition: Callable[[Leg, Leg, History], float],
+        individual: Mapping[str, Fit],
+    ):
+        if timelines.keys() != individual.keys():
+            raise ValueError("Expected one screening optimum for each timeline")
+        self._timelines = timelines
+        self._transition = transition
+        self._joint = SequenceFit(timelines, transition)
+        self._individual = {frozenset([k]): v for k, v in individual.items()}
+        self._models: dict[str, SequenceFit] = {}
+
+    def solve(self) -> Fit | None:
+        return self._joint.solve()
+
+    def _model(self, group: frozenset[str]) -> SequenceFit:
+        if len(group) > 1:
+            return SequenceFit({r: self._timelines[r] for r in group}, self._transition)
+        # The same aircraft often needs several alternative scores.
+        real = next(iter(group))
+        if real not in self._models:
+            self._models[real] = SequenceFit(
+                {real: self._timelines[real]}, self._transition
+            )
+        return self._models[real]
+
+    def gain_without(self, alias: str, real: str) -> float | None:
+        without = (alias, real)
+        parts = self._individual.copy()
+        pending = [frozenset([real])]
+        while pending:
+            for group in pending:
+                if len(group) == len(self._timelines):
+                    return self._fallback(without)
+                fit = self._model(group).solve(without if real in group else None)
+                if fit is None:
+                    return self._fallback(without)
+                parts[group] = fit
+
+            owners: dict[str, frozenset[str]] = {}
+            conflicts = UnionFind()
+            for group, fit in parts.items():
+                for key in fit.assignments:
+                    other = owners.setdefault(key, group)
+                    if other != group:
+                        conflicts.union(group, other)
+            pending = []
+            for conflict in conflicts.to_sets():
+                pending.append(frozenset().union(*conflict))
+                for key in conflict:
+                    del parts[key]
+        return sum(round(fit.gain * _SCALE) for fit in parts.values()) / _SCALE
+
+    def _fallback(self, without: tuple[str, str]) -> float | None:
+        # Never use a partial bound if a subproblem hit its work limit.
+        result = self._joint.solve(without)
+        return result.gain if result else None

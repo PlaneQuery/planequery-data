@@ -12,7 +12,7 @@ from pia.airframes import read_register
 from pia.equipment import Profile
 from pia.history import canonical_icao
 from pia.history_model import HistoryModel
-from pia.local import CATALOGUE, batches, flight_window
+from pia.local import CATALOGUE, batches, flight_window, missing_flight_days
 from pia.profile_samples import collect_profiles
 from pia.signature_model import SignatureModel
 from pia.signatures import measurement_days, read_signatures
@@ -126,6 +126,7 @@ def load_study(
     solver = IdentitySolver(
         flight_window(pl.read_parquet(files.prepared / "pia.parquet"), as_of, since),
         excluded_icaos=set(pl.read_csv(CATALOGUE)["icao"]),
+        missing_flight_days=missing_flight_days(files.prepared),
         callsign_observations=read(files.callsigns),
         registration_observations=registrations,
         aircraft_register=read_register(aircraft_register, as_of)

@@ -7,7 +7,7 @@ airport. A long, internally consistent sequence can otherwise attach to an
 unrelated aircraft that happens to be idle.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from itertools import groupby, pairwise
@@ -26,7 +26,7 @@ from pia.history import (
     compare,
     histories_overlap,
 )
-from pia.sequence_fit import SequenceFit, Timeline
+from pia.sequence_fit import Fit, JointFit, SequenceFit, Timeline
 
 _HOUR = 3_600_000
 _DAY = 24 * _HOUR
@@ -170,6 +170,81 @@ def _candidates(
     return {i: h for i, h in candidates.items() if i in reachable}
 
 
+def _one_period(selected: Mapping[str, History]) -> bool:
+    """A later outage cannot justify a detached, earlier set of aliases."""
+    end = None
+    for history in sorted(selected.values(), key=lambda h: h.flights[0].start):
+        if end is not None and history.flights[0].start > end:
+            return False
+        last = history.flights[-1].end
+        end = last if end is None else max(end, last)
+    return end is not None
+
+
+def _interrupted(a: Leg, b: Leg, missing_days: tuple[int, ...]) -> bool:
+    """A whole missing UTC day must fall strictly between the two reports."""
+    pos = bisect_right(missing_days, a.end // _DAY)
+    return pos < len(missing_days) and missing_days[pos] < b.start // _DAY
+
+
+def _contacts(
+    anchor: History,
+    selected: Mapping[str, History],
+    merged: list[Leg],
+    *,
+    final: bool,
+    missing_days: tuple[int, ...] = (),
+) -> bool:
+    """Check airport continuity, including changes between aliases."""
+    events = misses = away = prompt = 0
+    switches = matches = repairs = 0
+    skipped = False
+    previous: dict[bool, Leg] = {}
+    airports = set()
+    regular = _regular_airports(anchor, merged)
+    for a, b in pairwise(merged):
+        left, right = a.icao in selected, b.icao in selected
+        if a.icao == b.icao or not (left or right):
+            continue
+        if missing_days:
+            if left != right:
+                # A leg repairs a discontinuity only when both ends of
+                # the original gap lie in the same observed period.
+                old = previous.get(right)
+                previous[left] = a
+                if (
+                    old
+                    and old.destination
+                    and b.origin
+                    and old.destination != b.origin
+                    and not _interrupted(old, b, missing_days)
+                ):
+                    repairs += 1
+            if _interrupted(a, b, missing_days):
+                # Skip favorable connections as well as mismatches.
+                skipped = True
+                continue
+        events += 1
+        switches += left != right
+        if not _same_airport(a, b):
+            misses += 1
+        elif left != right:
+            matches += 1
+            airports.add(a.destination)
+            away += a.destination not in regular
+            prompt += b.start - a.end <= 7 * _DAY
+    if missing_days:
+        lost = switches - matches
+        if not skipped or switches < 12 or lost * 10 > switches or repairs - lost < 4:
+            return False
+    return (
+        misses * (10 if final else 7) <= events
+        and away >= 3
+        and len(airports) >= 3
+        and (not final or 2 * prompt >= matches)
+    )
+
+
 def _credible(
     anchor: History, selected: Mapping[str, History], *, final: bool = False
 ) -> bool:
@@ -189,27 +264,8 @@ def _credible(
         or evidence.breaks - missing < 4
     ):
         return False
-    events = misses = away = prompt = 0
-    airports = set()
     merged = sorted(anchor.flights + flights, key=lambda f: f.start)
-    regular = _regular_airports(anchor, merged)
-    for a, b in pairwise(merged):
-        left, right = a.icao in selected, b.icao in selected
-        if a.icao == b.icao or not (left or right):
-            continue
-        events += 1
-        if not _same_airport(a, b):
-            misses += 1
-        elif left != right:
-            airports.add(a.destination)
-            away += a.destination not in regular
-            prompt += b.start - a.end <= 7 * _DAY
-    return (
-        misses * (10 if final else 7) <= events
-        and away >= 3
-        and len(airports) >= 3
-        and (not final or 2 * prompt >= evidence.matches)
-    )
+    return _contacts(anchor, selected, merged, final=final)
 
 
 def _supported(
@@ -494,6 +550,8 @@ def _verify(
     margins: Mapping[str, float],
     accepted: Mapping[str, str],
     initial: Mapping[str, Evidence] | None = None,
+    *,
+    missing_days: tuple[int, ...] = (),
 ) -> dict[str, Evidence]:
     """Recheck the actual published sequence whenever a member drops out."""
     anchor = timeline.anchor
@@ -514,7 +572,18 @@ def _verify(
         if not evidence:
             return {}
         if selected.keys() <= retained:
-            return evidence if _credible(anchor, selected, final=True) else {}
+            if _credible(anchor, selected, final=True):
+                return evidence
+            # The full history passed the initial check, and every
+            # retained member passed its own tests on the original data.
+            if not missing_days or not _one_period(selected):
+                return {}
+            merged = combined_history(anchor, list(selected.values())).flights
+            if _contacts(
+                anchor, selected, merged, final=True, missing_days=missing_days
+            ):
+                return evidence
+            return {}
         selected = {i: h for i, h in selected.items() if i in retained}
         # Each member's support was measured against all its peers.
         # A smaller group needs new measurements for every remaining alias.
@@ -572,9 +641,11 @@ def sequence_matches(
     profile_weight: float,
     minimum_margin: float,
     recurring: Mapping[str, set[str]] | None = None,
+    missing_days: tuple[int, ...] = (),
 ) -> dict[str, SequenceMatch]:
     """Screen individual aircraft, then fit competitors jointly and test removals."""
     timelines = {}
+    individual: dict[str, Fit] = {}
     for real, anchor in sorted(anchors.items()):
         if not anchor.valid or anchor.stale_timing or not anchor.category:
             continue
@@ -612,10 +683,11 @@ def sequence_matches(
             continue
         if _credible(anchor, {k: aliases[k] for k in fit.assignments}):
             timelines[real] = candidate
+            individual[real] = fit
 
     if not timelines:
         return {}
-    joint = SequenceFit(timelines, _transition)
+    joint = JointFit(timelines, _transition, individual)
     solution = joint.solve()
     if solution is None:
         return {}
@@ -633,12 +705,14 @@ def sequence_matches(
             if not support:
                 continue
             initial[i] = support
-            alternative = joint.solve(without=(i, real))
+            alternative = joint.gain_without(i, real)
             if alternative is not None:
-                difference = round(solution.gain - alternative.gain, 3)
+                difference = round(solution.gain - alternative, 3)
                 if difference > 0 and difference >= minimum_margin:
                     margins[i] = difference
-        passed = _verify(timeline, members, margins, accepted, initial)
+        passed = _verify(
+            timeline, members, margins, accepted, initial, missing_days=missing_days
+        )
         if not passed:
             continue
         confirmed = _confirmed_margins(

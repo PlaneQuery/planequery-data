@@ -13,7 +13,13 @@ from flights.flight_type import (
     with_flight_schema_columns,
 )
 from pia.history import canonical_flights
-from pia.local import batches, default_flight_root, flight_paths, prepare
+from pia.local import (
+    batches,
+    default_flight_root,
+    flight_paths,
+    missing_flight_days,
+    prepare,
+)
 from pia.solver import IdentitySolver, Policy
 
 
@@ -42,9 +48,13 @@ def keep_start_window_with_prior_anchor(
 
 
 def _run(
-    pia: pl.DataFrame, ordinary: Iterable[pl.DataFrame], policy: Policy | None
+    pia: pl.DataFrame,
+    ordinary: Iterable[pl.DataFrame],
+    policy: Policy | None,
+    *,
+    missing_days: set[date] | None = None,
 ) -> tuple[dict[Flight, str], pl.DataFrame]:
-    solver = IdentitySolver(pia)
+    solver = IdentitySolver(pia, missing_flight_days=missing_days or ())
     for batch in ordinary:
         solver.add_batch(batch)
     decisions = solver.resolve(policy)
@@ -124,7 +134,10 @@ def main(
         prepared = Path(work) / "prepared"
         prepare(files, prepared, set())
         mappings, _ = _run(
-            pl.read_parquet(prepared / "pia.parquet"), batches(prepared), policy
+            pl.read_parquet(prepared / "pia.parquet"),
+            batches(prepared),
+            policy,
+            missing_days=missing_flight_days(prepared),
         )
         return mappings
 

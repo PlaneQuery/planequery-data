@@ -261,3 +261,42 @@ def test_synchronized_change_control_counts_wrong_band_permutations(tmp_path, sw
     assert result["first_trials"] == result["changes_trials"] == 1
     assert result["first_correct"] == result["changes_lower_correct"] == int(not swap)
     assert result["first_reversed"] == result["groups_with_lower_reversed"] == int(swap)
+
+
+@pytest.mark.parametrize(
+    "offset", [None, float("nan"), float("inf"), -float("inf"), -300, 300, 305]
+)
+def test_invalid_cruise_day_fails_before_query(offset):
+    data = pl.DataFrame(
+        {"icao": ["sample", "unused"], "day": [1, 2], "offset_ft": [11.0, offset]},
+        strict=False,
+    )
+    with pytest.raises(ValueError, match="one valid cruise offset"):
+        Altitudes(data)
+
+
+def test_altitude_history_groups_canonical_addresses_without_reordering():
+    data = pl.DataFrame(
+        {
+            "icao": [" A00001 ", "SAMPLE", "a00001", "sample"],
+            "day": [2, 3, -1, 3],
+            "offset_ft": [11.0, -2.0, 4.0, 7.0],
+        }
+    )
+    measurements = Altitudes(data)._days
+    assert len(measurements) == 3
+    assert list(measurements) == ["a00001", "SAMPLE", "sample"]
+    assert list(measurements["a00001"].items()) == [(2, 11.0), (-1, 4.0)]
+    assert measurements["SAMPLE"] == {3: -2.0}
+    assert measurements["sample"] == {3: 7.0}
+    assert measurements.get("absent", {}) == {}
+    assert not Altitudes(data.clear())._days
+
+
+def test_cruise_day_cannot_be_missing_or_duplicated_after_normalization():
+    for dates in [[1, 1], [1, None]]:
+        data = pl.DataFrame(
+            {"icao": [" A00001 ", "a00001"], "day": dates, "offset_ft": [11.0, 13.0]}
+        )
+        with pytest.raises(ValueError, match="one valid cruise offset"):
+            Altitudes(data)

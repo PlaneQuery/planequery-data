@@ -2,7 +2,7 @@
 
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
 from itertools import pairwise
 from math import hypot
@@ -56,6 +56,33 @@ def _multiple_addresses(register: pl.DataFrame, claims: set[str]) -> set[str]:
     }
 
 
+def _observed_limits(
+    register: pl.DataFrame, codes: set[str]
+) -> dict[str, tuple[date, date]]:
+    """Find the first and last reliable observations across *all* uses.
+
+    A change recorded for one aircraft need not apply to another using
+    the same address. Count every snapshot, including those outside the
+    change. Leave incomplete and contradictory histories out of this test.
+    """
+    if not codes:
+        return {}
+    dates = defaultdict(dict)
+    invalid = set()
+    rows = register.filter(pl.col("icao").is_in(sorted(codes)))
+    for code, tail, day, *fields in rows.select(
+        "icao", "registration_number", "day", *_KEY
+    ).iter_rows():
+        identity = _identity(code, tail, fields)
+        if not day or not identity or dates[code].setdefault(day, identity) != identity:
+            invalid.add(code)
+    return {
+        code: (min(days), max(days))
+        for code, days in dates.items()
+        if code not in invalid
+    }
+
+
 class RegistrationPeriods:
     """Challenge a match to the wrong address of the right aircraft.
 
@@ -77,6 +104,7 @@ class RegistrationPeriods:
         self._reused: dict[str, list[_RegistrationChange]] = defaultdict(list)
         if valid:
             self._read_changes(register)
+        self._limits = _observed_limits(register, set(self._reused))
         self.following = {j: i for i, j in self.previous.items()}
         self.addresses = self.previous.keys() | self.following.keys()
         self.additional = (
@@ -144,16 +172,33 @@ class RegistrationPeriods:
     def _crosses_reuse(
         self, target: str, first: int, last: int, start: int, end: int
     ) -> bool:
-        """Check for a partially unsupported history across a known change.
+        """Check for an unsupported history at a change involving address reuse.
 
-        Reuse prevents identifying the airframe from the address alone.
-        Only object if the alias spans the first observation of the new
-        registration and the proposed flights leave the corresponding
-        end of that history exposed. Never infer an alternative address.
+        Challenge a history entirely outside both the registered and
+        observed flight dates on the wrong side of a switch. The change
+        must account for that endpoint across all uses of the address.
+        Also check for an exposed end on a history that spans the change.
+        Neither case establishes an alternative address.
         """
+        left, right = first // _DAY_MS, last // _DAY_MS
+        limits = self._limits.get(target)
         for pair in self._reused.get(target, ()):
             after = (pair.first_new - _EPOCH).days
-            if first // _DAY_MS < after < last // _DAY_MS:
+            if (
+                target == pair.new
+                and limits
+                and pair.first_new == limits[0]
+                and right < min(after, start // _DAY_MS)
+            ):
+                return True
+            if (
+                target == pair.old
+                and limits
+                and pair.last_old == limits[1]
+                and left > max((pair.last_old - _EPOCH).days, end // _DAY_MS)
+            ):
+                return True
+            if left < after < right:
                 if target == pair.old:
                     if end // _DAY_MS <= after and end < last:
                         return True
@@ -210,6 +255,49 @@ class RegistrationPeriods:
             supported = left <= before
         hour = _DAY_MS // 24
         return other + hour < (2 if supported else 10) * (gap + hour)
+
+    def closer_aliases(
+        self, targets: Mapping[str, str], histories: Mapping[str, History]
+    ) -> Iterator[tuple[str, str]]:
+        """Yield (subject, witness) for a split between successive registrations.
+
+        The nearest flight on the other registration may itself be under
+        an alias. Compare adjacent aliases in the gap between the two
+        ordinary histories. The caller checks direct evidence on both links.
+        """
+        groups = defaultdict(list)
+        for alias, target in targets.items():
+            if target in self.spans and alias in histories:
+                groups[target].append(histories[alias])
+
+        hour = _DAY_MS // 24
+        for later in groups:
+            earlier = self.previous.get(later)
+            if earlier is None or earlier not in groups:
+                continue
+            end = self._flights[earlier][1]
+            start = self._flights[later][0]
+            if end >= start:
+                continue
+            ordered = sorted(
+                groups[earlier] + groups[later], key=lambda h: (h.starts[0], h.icao)
+            )
+            for left, right in pairwise(ordered):
+                if targets[left.icao] != earlier or targets[right.icao] != later:
+                    continue
+                gap = right.starts[0] - left.flights[-1].end
+                if not (
+                    end <= left.starts[0] < right.starts[0]
+                    and right.flights[-1].end <= start
+                    and 0 <= gap <= 90 * _DAY_MS
+                ):
+                    continue
+                # As in uncertain(), soften sub-hour differences. Require
+                # the other alias to be more than twice as close.
+                if 2 * (gap + hour) < left.starts[0] - end + hour:
+                    yield left.icao, right.icao
+                if 2 * (gap + hour) < start - right.flights[-1].end + hour:
+                    yield right.icao, left.icao
 
     def contradicts(self, alias: History, target: str) -> bool:
         if target not in self.spans:

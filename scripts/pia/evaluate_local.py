@@ -27,6 +27,7 @@ from pia.local import (
     flight_paths,
     flight_window,
     ground_control,
+    missing_flight_days,
     prepare,
     prepared_parts,
 )
@@ -1083,6 +1084,7 @@ def evaluate(
         IdentitySolver,
         pia,
         excluded_icaos=catalogue,
+        missing_flight_days=missing_flight_days(prepared),
         callsign_observations=extra,
         registration_observations=registrations,
         aircraft_register=register,

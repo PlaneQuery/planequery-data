@@ -6,9 +6,10 @@ transmission. Keep these observations out of the assignment timeline.
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter, defaultdict
-from datetime import UTC
+from datetime import UTC, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,24 @@ from flights.providers.bts_carriers import BTS_CARRIER_ICAO_CODES
 from pia.rebroadcasts import neighbors
 
 _KEY = ["callsign", "origin", "destination", "day"]
+_TOLERANCE_S = 360
+
+
+def reported_icao(callsign: str, tail: str | None) -> str | None:
+    """Convert a BTS operating carrier's tail field to its US allocation.
+
+    In both local BTS archives G4 omits the leading N on tails with
+    three digits and two letters. Only restore this specific format
+    after matching the operating flight. Leave other carriers and
+    free-form flight IDs subject to normal N-number validation.
+    """
+    if tail is not None:
+        tail = tail.strip().upper()
+        if re.fullmatch(r"AAY[0-9]+", callsign) and re.fullmatch(
+            r"[1-9][0-9]{2}[A-Z]{2}", tail
+        ):
+            tail = "N" + tail
+    return n_number_to_icao(tail)
 
 
 def _airports(path: Path, selected: set[str]):
@@ -43,11 +62,40 @@ def _airports(path: Path, selected: set[str]):
     return result
 
 
-def _month(path: Path, calls: list[str]):
+def _takeoff_day(fields: set[str]) -> pl.Expr:
+    """Anchor the wheels-off clock to the local day of actual takeoff.
+
+    FL_DATE is the scheduled service date. Use the scheduled departure,
+    gate delay and taxi time to choose the closest day for WHEELS_OFF.
+    The report's clock still supplies the time we compare. This handles
+    multi-day delays, early departures and 2400 at midnight.
+    """
+    day = (
+        pl.col("FL_DATE")
+        .str.split(" ")
+        .list.first()
+        .str.to_date("%m/%d/%Y", strict=False)
+    )
+    if "CRS_DEP_TIME" not in fields:
+        return day
+    scheduled = pl.col("CRS_DEP_TIME").cast(pl.Int32, strict=False)
+    actual = pl.col("WHEELS_OFF").cast(pl.Int32, strict=False)
+    expected = (scheduled // 100) * 60 + scheduled % 100
+    for column in ("DEP_DELAY", "TAXI_OUT"):
+        if column in fields:
+            expected = expected + pl.col(column).cast(pl.Float64, strict=False)
+    clock = (actual // 100) % 24 * 60 + actual % 100
+    shift = ((expected - clock + 720) / 1440).floor().cast(pl.Int32, strict=False)
+    valid = scheduled.is_between(0, 2400) & (scheduled % 100 < 60)
+    return pl.when(valid).then(day + pl.duration(days=shift))
+
+
+def _month(path: Path, calls: list[str], *, takeoff_dates: bool = False):
     c = pl.col
+    source = pl.scan_csv(path, infer_schema=False)
+    fields = set(source.collect_schema()) if takeoff_dates else set()
     return (
-        pl.scan_csv(path, infer_schema=False)
-        .filter(
+        source.filter(
             (c("CANCELLED").cast(pl.Float64, strict=False) == 0)
             & (c("DIVERTED").cast(pl.Float64, strict=False) == 0)
         )
@@ -60,11 +108,7 @@ def _month(path: Path, calls: list[str]):
             ).alias("callsign"),
             c("ORIGIN").alias("origin"),
             c("DEST").alias("destination"),
-            c("FL_DATE")
-            .str.split(" ")
-            .list.first()
-            .str.to_date("%m/%d/%Y", strict=False)
-            .alias("day"),
+            _takeoff_day(fields).alias("day"),
             c("TAIL_NUM").str.strip_chars(),
             c("WHEELS_OFF", "WHEELS_ON").cast(pl.Int32, strict=False),
             c("AIR_TIME").cast(pl.Float64, strict=False),
@@ -86,42 +130,84 @@ def _delta(t, hhmm):
     return abs((t - expected + 43200) % 86400 - 43200)
 
 
-def audit(flights: pl.DataFrame, airports: Path, root: Path) -> pl.DataFrame:
-    """Require the operating number, route, local date, both times and duration."""
+def _departure_windows(day, seconds):
+    """Allow a small recording error across midnight without repeating a day."""
+    yield day, seconds
+    if seconds <= _TOLERANCE_S:
+        yield day - timedelta(days=1), seconds + 86400
+    if seconds >= 86400 - _TOLERANCE_S:
+        yield day + timedelta(days=1), seconds - 86400
+
+
+def _months(day):
+    """Include delayed flights from the prior month and early flights from the next."""
+    first = day.replace(day=1)
+    for d in (first - timedelta(days=1), first, first + timedelta(days=32)):
+        yield d.strftime("year=%Y/month=%m")
+
+
+def _error(row):
+    off = row["WHEELS_OFF"]
+    if not 0 <= off <= 2400 or off % 100 >= 60:
+        return float("inf")
+    # The day was matched in the join. A circular difference here would
+    # also accept a flight almost 24 hours early or late on the same date.
+    runway = ((off // 100) % 24 * 60 + off % 100) * 60
+    return max(
+        abs(row["off"] - runway),
+        _delta(row["on"], row["WHEELS_ON"]),
+        abs(row["duration"] - row["AIR_TIME"] * 60),
+    )
+
+
+def matched_reports(flights: pl.DataFrame, airports: Path, root: Path):
+    """Yield all qualifying reports with the input row index, including conflicts."""
     calls = "|".join(BTS_CARRIER_ICAO_CODES.values())
-    selected = flights.filter(pl.col("callsign").str.contains(rf"^({calls})[0-9]+$"))
+    selected = flights.with_row_index("_row").filter(
+        pl.col("callsign").str.contains(rf"^({calls})[0-9]+$")
+    )
     origin, destination = "takeoff_airport_ident", "landing_airport_ident"
     locations = _airports(
         airports,
         set(selected[origin].drop_nulls()) | set(selected[destination].drop_nulls()),
     )
     requests = defaultdict(list)
-    for index, (i, call, a, b, start, end) in enumerate(
+    for index, i, call, a, b, start, end in (
         selected.select(
-            "icao", "callsign", origin, destination, "takeoff_time", "landing_time"
-        ).iter_rows()
+            "_row",
+            "icao",
+            "callsign",
+            origin,
+            destination,
+            "takeoff_time",
+            "landing_time",
+        )
+        .drop_nulls()
+        .iter_rows()
     ):
         if a not in locations or b not in locations or end <= start:
             continue
         src, z1 = locations[a]
         dst, z2 = locations[b]
-        off = start.replace(tzinfo=UTC).astimezone(z1)
-        on = end.replace(tzinfo=UTC).astimezone(z2)
-        requests[off.strftime("year=%Y/month=%m")].append(
-            (
+        off = (start if start.tzinfo else start.replace(tzinfo=UTC)).astimezone(z1)
+        on = (end if end.tzinfo else end.replace(tzinfo=UTC)).astimezone(z2)
+        duration = (end - start).total_seconds()
+        for day, clock in _departure_windows(off.date(), _seconds(off)):
+            query = (
                 call,
                 src,
                 dst,
-                off.date(),
+                day,
                 i,
                 index,
-                _seconds(off),
+                off.date(),
+                clock,
                 _seconds(on),
-                (end - start).total_seconds(),
+                duration,
             )
-        )
+            for month in _months(off.date()):
+                requests[month].append(query)
 
-    matches = defaultdict(list)
     for month, rows in sorted(requests.items()):
         files = [r / month / "T_ONTIME_REPORTING.csv" for r in (root / "v2", root)]
         path = next((p for p in files if p.is_file()), None)
@@ -129,17 +215,23 @@ def audit(flights: pl.DataFrame, airports: Path, root: Path) -> pl.DataFrame:
             continue
         lookup = pl.DataFrame(
             rows,
-            schema=[*_KEY, "alias", "index", "off", "on", "duration"],
+            schema=[*_KEY, "alias", "index", "observed", "off", "on", "duration"],
             orient="row",
         )
-        reports = _month(path, sorted(set(lookup["callsign"])))
-        for _, _, _, date, i, k, x, y, duration, tail, off, on, minutes in lookup.join(
-            reports, on=_KEY
-        ).iter_rows():
-            delta = max(_delta(x, off), _delta(y, on), abs(duration - minutes * 60))
-            if delta <= 360:
-                matches[i].append((k, date, n_number_to_icao(tail), delta))
+        reports = _month(path, sorted(set(lookup["callsign"])), takeoff_dates=True)
+        joined = lookup.join(reports, on=_KEY)
+        for row in joined.iter_rows(named=True):
+            delta = _error(row)
+            if delta <= _TOLERANCE_S:
+                code = reported_icao(row["callsign"], row["TAIL_NUM"])
+                yield row["alias"], row["index"], row["observed"], code, delta
 
+
+def audit(flights: pl.DataFrame, airports: Path, root: Path) -> pl.DataFrame:
+    """Require the operating number, route, local date, both times and duration."""
+    matches = defaultdict(list)
+    for i, index, day, code, delta in matched_reports(flights, airports, root):
+        matches[i].append((index, day, code, delta))
     total = Counter(flights["icao"])
     rows = []
     for i, evidence in matches.items():

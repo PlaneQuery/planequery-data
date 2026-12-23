@@ -148,6 +148,7 @@ def prepare(files: dict[date, Path], destination: Path, catalogue: set[str]):
     parts = destination / "parts"
     parts.mkdir()
     pia = []
+    departures = set()
     with TemporaryDirectory(dir=destination) as staging:
         fragments = stage_flights(
             list(files.values()),
@@ -159,6 +160,7 @@ def prepare(files: dict[date, Path], destination: Path, catalogue: set[str]):
         # including non-LADD aircraft which can be genuine competitors.
         for part, paths in fragments.items():
             frame = pl.read_parquet(paths, hive_partitioning=False)
+            departures.update(frame["takeoff_time"].dt.date().unique())
             aliases = catalogue | set(frame.filter(pl.col("pia"))["icao"])
             frame = frame.with_columns(
                 pl.col("icao").is_in(sorted(aliases)).alias("pia")
@@ -174,6 +176,7 @@ def prepare(files: dict[date, Path], destination: Path, catalogue: set[str]):
         "first": str(first),
         "last": str(last),
         "days": len(files),
+        "file_dates_without_departures": sorted(map(str, files.keys() - departures)),
         "partitions": sorted(f.name for f in parts.glob("part=*.parquet")),
         "missing_days": [
             str(first + timedelta(days=i))
@@ -197,12 +200,30 @@ def flight_window(rows, as_of: date | None, since: date | None = None):
     return rows
 
 
+def _manifest(prepared: Path) -> dict:
+    if not (prepared / "manifest.json").is_file():
+        raise ValueError(f"Missing manifest for prepared flight input at {prepared}")
+    return json.loads((prepared / "manifest.json").read_text())
+
+
+def missing_flight_days(prepared: Path) -> set[date]:
+    """Use complete-cache gaps, before applying any masks or time windows.
+
+    Older manifests record missing files only. An observed departure can
+    still rule out a gap if its partition has a different date.
+    """
+    manifest = _manifest(prepared)
+    return {
+        date.fromisoformat(value)
+        for key in ("missing_days", "file_dates_without_departures")
+        for value in manifest.get(key, ())
+    }
+
+
 def prepared_parts(prepared: Path) -> list[Path]:
     """Reject incomplete partitions before relying on the absence of a flight."""
     parts = prepared / "parts"
-    if not (prepared / "manifest.json").is_file():
-        raise ValueError(f"Missing manifest for prepared flight input at {prepared}")
-    metadata = json.loads((prepared / "manifest.json").read_text())
+    metadata = _manifest(prepared)
     files = sorted(parts.glob("part=*.parquet"))
     if not files or (
         "partitions" in metadata and metadata["partitions"] != [f.name for f in files]

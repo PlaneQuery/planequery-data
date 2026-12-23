@@ -298,6 +298,210 @@ def test_an_excellent_history_match_can_still_be_on_the_wrong_registration():
     assert solver.resolve_identities()["predicted_icao"].to_list() == [SECOND]
 
 
+def split_histories(before=1, after=3, *, disconnect=False, **options):
+    """Two aliases, each with a strong history on a different address."""
+    other = n_number_to_icao("N103")
+
+    def trips(code, start):
+        routes = [("H", "B"), ("B", "H"), ("H", "C"), ("C", "H")]
+        flights = [
+            replace(
+                leg(PIA if code == other else code, day, 2 + n * 3, a, b),
+                icao=code,
+                ladd=True,
+                callsign="FLE112" if code in (PIA, FIRST) else "XLC311",
+            )
+            for day in range(start, start + 11)
+            for n, (a, b) in enumerate(routes)
+        ]
+        if code == PIA and disconnect:
+            flights[-1] = replace(flights[-1], landing_airport_ident="B", last_lon=3)
+        return flights_to_flights_df(flights)
+
+    aliases = pl.concat([trips(PIA, 0), trips(other, 11)])
+    solver = IdentitySolver(aliases, aircraft_register=dated_register(), **options)
+    solver.add_batch(trips(SECOND, 21 + after))
+    solver.add_batch(trips(FIRST, -10 - before))
+    return solver, other
+
+
+def test_closer_aliases_require_an_ordered_gap_and_two_ordinary_dates():
+    other = n_number_to_icao("N103")
+    assigned = {PIA: FIRST, other: SECOND}
+
+    def check(first_end, second_start, *, gap=11, one_date=False, flip=False):
+        # The first alias is in flight from 00:00 to 01:00 on day 10.
+        periods = RegistrationPeriods(dated_register())
+        ordinary = [
+            leg(FIRST, 10, first_end - 1, "B", "H"),
+            leg(SECOND, 10, second_start, "H", "C"),
+            leg(SECOND, 12, second_start, "C", "H"),
+        ]
+        if not one_date:
+            ordinary.append(leg(FIRST, 8, first_end - 1, "H", "B"))
+        periods.observe(
+            prepare_history(flights_to_flights_df(ordinary)), {FIRST, SECOND}
+        )
+        legs = [
+            leg(PIA, 10, 0, "H", "B"),
+            replace(leg(PIA, 10, 1 + gap, "B", "H"), icao=other),
+        ]
+        alias = {
+            h.icao: h for h in histories(prepare_history(flights_to_flights_df(legs)))
+        }
+        return set(
+            periods.closer_aliases(
+                {PIA: SECOND, other: FIRST} if flip else assigned, alias
+            )
+        )
+
+    # With an 11-hour gap, 23 hours to the ordinary flight gives an
+    # exact tie after the one-hour allowance. Only a larger gap counts.
+    assert not check(-23, 36)
+    assert check(-24, 36) == {(PIA, other)}
+    assert check(-23, 37) == {(other, PIA)}
+    assert not check(-24, 37, one_date=True)
+    assert not check(-24, 37, flip=True)
+    assert not check(-24, 37, gap=-1)
+    assert not check(80, 12)  # The ordinary histories overlap.
+    assert not check(1, 37)
+    assert not check(-24, 12)
+    assert check(-200 * 24, 100 * 24, gap=90 * 24) == {(PIA, other)}
+    assert not check(-200 * 24, 100 * 24, gap=90 * 24 + 1)
+
+
+def test_registration_check_uses_the_adjacent_alias_in_both_directions():
+    reject = Policy(conservative=True, reject_registration_conflicts=True)
+    for before, after in ((1, 3), (3, 1), (3, 3), (1, 1)):
+        solver, other = split_histories(before, after)
+        selected = solver.resolve_identities(reject_registration_conflicts=False)
+        assert dict(selected.select("pia_icao", "predicted_icao").rows()) == {
+            PIA: FIRST,
+            other: SECOND,
+        }
+        # 14 hours between the aliases. The gap to an ordinary flight is
+        # either 14 or 62 hours. The larger one is ambiguous despite two
+        # independently convincing matches. Never switch to the other address.
+        expected = {i for i, gap in [(PIA, before), (other, after)] if gap == 3}
+        strict = solver.resolve(reject)
+        lost = strict.filter(~pl.col("accepted"))
+        assert set(lost["pia_icao"]) == expected
+        assert set(lost["reason"]) <= {"ambiguous_registration_period"}
+        assert solver.resolve_identities().equals(
+            selected.filter(~pl.col("pia_icao").is_in(sorted(expected)))
+        )
+
+
+def test_adjacent_alias_requires_independent_evidence_and_withdraws_dependents():
+    solver, other = split_histories()
+    decisions = solver.resolve(Policy(conservative=True))
+    selected = solver.resolve_identities(reject_registration_conflicts=False)
+    expected = {other: "ambiguous_registration_period"}
+    assert (
+        solver.registration_exclusions(selected.reverse(), diagnostics=decisions)
+        == expected
+    )
+    # The auxiliary lookup cannot support a timeline if it overlaps flights.
+    overlap = selected.with_columns(timeline_compatible=pl.col("pia_icao") != PIA)
+    assert not solver.registration_exclusions(overlap, diagnostics=decisions)
+    for one, two in ((PIA, other), (other, PIA)):
+        circular = decisions.with_columns(
+            supporting_alias=pl.when(pl.col("pia_icao") == one).then(pl.lit(two))
+        )
+        assert not solver.registration_exclusions(selected, diagnostics=circular)
+
+    dependents = pl.DataFrame(
+        {
+            "pia_icao": ["third", "fourth"],
+            "predicted_icao": [SECOND, SECOND],
+            "reason": ["history_anchor", "history_anchor"],
+            "supporting_alias": [other, "third"],
+        }
+    )
+    complete = pl.concat([decisions.select(dependents.columns), dependents])
+    assert solver.registration_exclusions(complete) == {
+        **expected,
+        "third": "withheld_support",
+        "fourth": "withheld_support",
+    }
+
+    broken, _ = split_histories(disconnect=True)
+    assert not broken.registration_exclusions(selected, diagnostics=decisions)
+
+
+def test_only_an_independent_history_can_challenge_the_selected_period():
+    solver, other = split_histories()
+    decisions = solver.resolve(Policy(conservative=True))
+    selected = decisions.filter("accepted")
+
+    def challenge(witness="history", subject="history"):
+        rows = selected.with_columns(
+            reason=pl.when(pl.col("pia_icao") == PIA)
+            .then(pl.lit(witness))
+            .otherwise(pl.lit(subject))
+        )
+        return solver.registration_exclusions(rows)
+
+    expected = {other: "ambiguous_registration_period"}
+    assert challenge(subject="model_history") == expected
+    assert challenge(subject="service_change") == expected
+    assert not challenge(subject="observed_handoffs")
+    assert not challenge(witness="model_history")
+    assert not challenge(witness="registration")
+
+    # No confirmation from another alias, profile, or joint ranking
+    # can replace a direct comparison to the witness's address.
+    contact = next(e for e in solver.evidence[PIA] if e.real == FIRST)
+    for faulty in (
+        replace(contact, matches=0),
+        replace(contact, stale_timing=True),
+        replace(contact, unconfirmed_stop=True),
+        replace(contact, implausible_switch=True),
+        replace(contact, shared_callsigns=0, shared_routes=1),
+    ):
+        solver.evidence[PIA] = [faulty]
+        assert not challenge()
+    solver.evidence[PIA] = []
+    assert not challenge()
+
+
+def test_registration_conflict_removes_the_witness_before_the_timing_check():
+    solver, other = split_histories(
+        registration_observations=pl.DataFrame(
+            {"pia_icao": [PIA], "registration": ["N102"]}
+        )
+    )
+    rows = pl.DataFrame(
+        {
+            "pia_icao": [PIA, other],
+            "predicted_icao": [FIRST, SECOND],
+            "reason": ["registration", "history"],
+            "supporting_alias": [None, None],
+        }
+    )
+    assert solver.registration_exclusions(rows) == {PIA: "contrary_registration"}
+
+
+def test_a_route_registration_alone_cannot_challenge_a_neighbour():
+    for route in (False, True):
+        solver, other = split_histories(
+            registration_observations=pl.DataFrame(
+                {"pia_icao": [PIA], "registration": ["N101"], "via_route": [route]}
+            )
+        )
+        selected = pl.DataFrame(
+            {
+                "pia_icao": [PIA, other],
+                "predicted_icao": [FIRST, SECOND],
+                "reason": ["registration", "history"],
+                "supporting_alias": [None, None],
+            }
+        )
+        assert solver.registration_exclusions(selected) == (
+            {} if route else {other: "ambiguous_registration_period"}
+        )
+
+
 def test_registration_claim_needs_a_contact_if_another_period_is_visible():
     def solve(first, second):
         aliases = [
@@ -422,3 +626,56 @@ def test_change_requires_independent_trips_and_observed_switch(tmp_path):
     ).is_empty()
     solver.index.ordinary_by_callsign[CALL].add(n_number_to_icao("N103"))
     assert links().is_empty()
+
+
+def test_recycled_address_needs_support_on_the_proposed_side_of_a_change():
+    rows = dated_register()
+
+    def use(row, day):
+        return row.with_columns(
+            serial_number=pl.lit("Other"),
+            openairframes_id=pl.lit("Another"),
+            day=pl.lit(DAY + timedelta(days=day)),
+        )
+
+    def check(register, target, days, span):
+        periods = RegistrationPeriods(register.reverse())
+        if days:
+            obs = [leg(target, d, 10, "H", "C") for d in days]
+            periods.observe(prepare_history(flights_to_flights_df(obs)), {target})
+        cases = [leg(PIA, d, 11, "B", "H") for d in span]
+        alias = next(iter(histories(prepare_history(flights_to_flights_df(cases)))))
+        return periods.uncertain(alias, target)
+
+    old = pl.concat([rows, use(rows.head(1), 40)])
+    new = pl.concat([rows, use(rows.tail(1), -20)])
+    # The alias lies in the observation gap or extends into the
+    # opposite registration. Only one side has ordinary flights.
+    for case in [(1, 14), (-2, 14)]:
+        assert check(old, SECOND, [15, 28], case)
+        assert not check(old, SECOND, [14, 28], case)
+        assert not check(old, SECOND, [-10, 28], case)
+        assert not check(old, SECOND, [], case)
+    for case in [(6, 18), (22, 25)]:
+        assert check(new, FIRST, [-3, 5], case)
+        assert not check(new, FIRST, [-3, case[0]], case)
+        assert not check(new, FIRST, [-3, 30], case)
+        assert not check(new, FIRST, [], case)
+    # Ties on the endpoint of the proposed registration are inconclusive.
+    assert not check(old, SECOND, [22, 28], (1, 21))
+    assert not check(new, FIRST, [-3, -1], (0, 18))
+    # Reuse on the proposed address itself can put another
+    # airframe between the change and the alias.
+    assert not check(old, FIRST, [1, 43], (50, 55))
+    assert not check(new, SECOND, [-17, 45], (-32, -27))
+    assert check(old, FIRST, [-10, 1], (2, 25))  # original crossing test
+    # An unrelated edit, conflicting date or unconfirmed number on
+    # the proposed target must not establish the additional condition.
+    bad = use(rows.tail(1), 21)
+    for edit in (
+        bad,
+        bad.with_columns(day=pl.lit(None, dtype=pl.Date)),
+        bad.with_columns(serial_number=pl.lit("UNKNOWN")),
+        bad.with_columns(registration_number=pl.lit("N105")),
+    ):
+        assert not check(pl.concat([old, edit]), SECOND, [15, 28], (1, 14))

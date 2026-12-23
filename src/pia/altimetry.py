@@ -1,15 +1,14 @@
 """Use independent cruise measurements to distinguish close fleet candidates."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from math import isfinite
+from collections.abc import Iterable, Iterator, Mapping
 from statistics import median, quantiles
 from typing import NamedTuple
 
 import polars as pl
 
 from pia.equipment import Profile, compatibility
-from pia.history import Evidence, History, Leg, canonical_icao, histories_overlap
+from pia.history import Evidence, History, Leg, canonical_flights, histories_overlap
 
 _DAY = 86_400_000
 
@@ -40,24 +39,50 @@ def distinct_changes(left: ChangeOffsets, right: ChangeOffsets) -> bool:
     )
 
 
+class _DayIndex(Mapping[str, dict[int, float]]):
+    """Keep all observations in columns and unpack only queried aircraft.
+
+    Validate the whole input up front, including addresses the solver
+    never needs. Polars preserves the original observation order within
+    a group.
+    """
+
+    def __init__(self, frame: pl.DataFrame) -> None:
+        observations = canonical_flights(
+            frame.select(
+                "icao", pl.col("day").cast(pl.Date).cast(pl.Int32), "offset_ft"
+            )
+        )
+        valid = pl.col("day").is_not_null() & pl.col("offset_ft").is_between(
+            -300, 300, closed="none"
+        ).fill_null(False)
+        grouped = observations.group_by("icao", maintain_order=True).agg(
+            "day", "offset_ft", pl.col("day").n_unique().alias("n")
+        )
+        if (
+            grouped["n"].sum() != len(observations)
+            or not observations.select(valid.all()).item()
+        ):
+            raise ValueError("Expected one valid cruise offset per address-day")
+        self._index = {code: i for i, code in enumerate(grouped["icao"])}
+        self._values = grouped.select("day", "offset_ft")
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._index)
+
+    def __len__(self) -> int:
+        return len(self._index)
+
+    def __getitem__(self, code: str) -> dict[int, float]:
+        days, offsets = self._values.row(self._index[code])
+        return dict(zip(days, offsets, strict=True))
+
+
 class Altitudes:
     """Day-balanced offsets in feet, relative to nearby aircraft."""
 
     def __init__(self, frame: pl.DataFrame):
-        self._days: dict[str, dict[int, float]] = defaultdict(dict)
-        for code, day, offset in frame.select(
-            "icao", pl.col("day").cast(pl.Date).cast(pl.Int32), "offset_ft"
-        ).iter_rows():
-            days = self._days[canonical_icao(code)]
-            if (
-                day is None
-                or day in days
-                or offset is None
-                or not isfinite(offset)
-                or abs(offset) >= 300
-            ):
-                raise ValueError("Expected one valid cruise offset per address-day")
-            days[day] = offset
+        self._days = _DayIndex(frame)
 
     def _typical(
         self, codes: Iterable[str], start: int, end: int, *, minimum: int = 10

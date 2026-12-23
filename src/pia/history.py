@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby, pairwise
 from math import cos, hypot, inf, isfinite, log, pi, radians, sin
+from operator import itemgetter
 from statistics import median
 from typing import NamedTuple
 
@@ -157,7 +158,8 @@ def specific_callsign(s: str) -> bool:
         4 <= len(s) <= 8
         and s[0].isalpha()
         and s.isalnum()
-        and any(c.isdigit() for c in s)
+        # After isalnum(), a non-letter in an ASCII ID is a digit.
+        and (not s.isalpha() if s.isascii() else any(c.isdigit() for c in s))
         and not is_valid_n_number(s)
         and not s.startswith(("TEST", "VFR", "IFR", "UNKNOWN"))
     )
@@ -177,16 +179,29 @@ class History:
             a.end <= b.start and a.start < b.start for a, b in pairwise(flights)
         )
         self.callsigns = {f.callsign for f in flights if f.callsign} | set(callsigns)
-        self.specific = set(filter(specific_callsign, self.callsigns))
-        self.ladd = any(f.ladd for f in flights)
-        self.airports = Counter(
-            ap for f in flights for ap in (f.origin, f.destination) if ap
-        )
-        self.base = max(self.airports, key=self.airports.get, default=None)
         categories = Counter(
             f.category for f in flights if f.category not in ("", "A0")
         )
         self.category = max(categories, key=categories.get, default=None)
+
+    # An invalid or overlapping timeline may never need a full profile.
+    @cached_property
+    def specific(self) -> set[str]:
+        return set(filter(specific_callsign, self.callsigns))
+
+    @cached_property
+    def ladd(self) -> bool:
+        return any(f.ladd for f in self.flights)
+
+    @cached_property
+    def airports(self) -> Counter:
+        return Counter(
+            ap for f in self.flights for ap in (f.origin, f.destination) if ap
+        )
+
+    @cached_property
+    def base(self) -> str | None:
+        return max(self.airports, key=self.airports.get, default=None)
 
     @cached_property
     def mixed_categories(self) -> bool:
@@ -362,9 +377,9 @@ def _daily_history(rows: list[Leg], callsigns: Iterable[str]) -> History:
 
 
 def histories(legs: pl.DataFrame, callsigns: Mapping[str, set[str]] | None = None):
-    for icao, rows in groupby(legs.iter_rows(), key=lambda row: row[0]):
+    for icao, rows in groupby(legs.iter_rows(), key=itemgetter(0)):
         yield _daily_history(
-            [Leg(*row) for row in rows], (callsigns or {}).get(icao, ())
+            list(map(Leg._make, rows)), (callsigns or {}).get(icao, ())
         )
 
 
@@ -1030,6 +1045,55 @@ class HistoryIndex:
         index = pl.col("pia").cum_count().over("pia") - 1
         first = windows.select((index % step) == 0).to_series()
         return windows.filter(first), windows.filter(~first)
+
+    def comparison_rows(
+        self,
+        rows: pl.DataFrame,
+        pairs: Mapping[str, set[str]],
+        routes: Mapping[str, set[str]],
+        *,
+        retain: set[str],
+        overlap_calls: set[str],
+    ) -> pl.DataFrame:
+        """Skip entire ordinary histories only when no comparison can succeed.
+
+        Counts for *all* base, route and callsign users have already been
+        recorded. Registrations, relays and possible overlap witnesses need
+        the original histories even when compare() cannot score the pair.
+        """
+        shared = set()
+        keep = set(retain)
+        for call, users in self.ordinary_by_callsign.items():
+            if call in overlap_calls:
+                keep.update(users)
+            else:
+                shared.update(users)
+
+        timing = []
+        for i, categories in (
+            rows.group_by("icao").agg(pl.col("category").unique()).iter_rows()
+        ):
+            if i in keep:
+                continue
+            # Coalescing never joins differing categories. The dominant
+            # category may change, but cannot be absent from the raw set.
+            known = set(categories) - {"", "A0"}
+            possible = [
+                j
+                for j in pairs.get(i, set()) | routes.get(i, set())
+                if not known
+                or not self.aliases[j].category
+                or self.aliases[j].category in known
+            ]
+            if i in shared:
+                # Only call nominations can bypass the interval screen.
+                timing.extend((i, j) for j in possible)
+            elif possible:
+                keep.add(i)
+        if timing:
+            checks = pl.DataFrame(timing, schema=["icao", "pia"], orient="row")
+            keep.update(self._compatible_pairs(rows, checks))
+        return rows.filter(pl.col("icao").is_in(list(keep)))
 
     def _compatible_pairs(
         self, legs: pl.DataFrame, candidates: pl.DataFrame
