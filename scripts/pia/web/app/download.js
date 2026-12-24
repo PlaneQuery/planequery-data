@@ -129,18 +129,26 @@ export function download(type, groups, current, study, year) {
         rows.push([g.real, r.source, r.registration, r.name, r.first, r.last, r.status, r.dates?.join(' ')]);
       }
   } else {
-    rows = [['icao', 'type', 'takeoff_utc', 'landing_utc', 'origin', 'destination', 'timeline_compatible']];
-    for (const l of current.lanes)
-      for (const f of l.flights)
-        rows.push([
-          f.id,
-          l.pia ? 'pia' : 'real',
-          iso(f.takeoff),
-          iso(f.landing),
-          f.from,
-          f.to,
-          l.pia?.compatible,
-        ]);
+    const allFlights = type === 'all-flights';
+    const columns = allFlights ? ['reported_icao', 'predicted_real_icao'] : ['icao'];
+    rows = [
+      [...columns, 'type', 'takeoff_utc', 'landing_utc', 'origin', 'destination', 'timeline_compatible'],
+    ];
+    for (const g of allFlights ? groups : [current]) {
+      for (const lane of g.lanes) {
+        const addresses = allFlights ? [lane.id, g.real] : [lane.id];
+        for (const f of lane.flights)
+          rows.push([
+            ...addresses,
+            lane.pia ? 'pia' : 'real',
+            iso(f.takeoff),
+            iso(f.landing),
+            f.from,
+            f.to,
+            lane.pia?.compatible,
+          ]);
+      }
+    }
   }
   const quote = (value) =>
     '"' +

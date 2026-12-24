@@ -1,5 +1,5 @@
 import dynamic from 'next/dynamic';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -314,7 +314,11 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
     if (tab === 'flights' && id && flight?.id !== id) setFlight(g.flights.find((f) => f.id === id));
     setDay(null);
   }
+  // Returning from About resumes effects. Only a new search should move the selection.
+  const lastQuery = useRef('');
   useEffect(() => {
+    if (lastQuery.current === query) return;
+    lastQuery.current = query;
     if (!query) return;
     const index = g.events.findIndex((e) => e.arrival.id === query || e.departure.id === query);
     if (index >= 0) {

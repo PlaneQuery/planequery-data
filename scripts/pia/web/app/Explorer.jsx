@@ -14,7 +14,6 @@ import {
   CalendarDays,
   ChevronDown,
   CircleHelp,
-  Download,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -26,8 +25,10 @@ import {
 } from 'lucide-react';
 import { associationMatch, compareGroups, isoDay, makeStudy, normalize, roles, searchGroup } from '../model';
 import { date, month, number, units } from './format';
-import { download } from './download';
+import DownloadButton from './DownloadButton';
 import Detail from './Detail';
+import Dialog from './Dialog';
+import PageMain, { usePanelScroll } from './PageMain';
 import { TimeButton, TimeProvider } from './TimePreferences';
 import { ResizableSidebar, useLayoutPreference } from './ResizableView';
 import SiteNav from './SiteNav';
@@ -149,7 +150,7 @@ const Result = memo(function Result({ g, study, selected, query, onSelect }) {
   );
 });
 
-function Guide({ study, data }) {
+const Guide = memo(function Guide({ study, data }) {
   return (
     <>
       <h2>Reading the PIA results</h2>
@@ -229,12 +230,13 @@ function Guide({ study, data }) {
       </p>
     </>
   );
-}
+});
 
 export default function Explorer({ preview, studyUrl }) {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (data) return;
     const controller = new AbortController();
     fetch(studyUrl, { signal: controller.signal, priority: 'low' })
       .then((response) => {
@@ -246,9 +248,12 @@ export default function Explorer({ preview, studyUrl }) {
         if (error.name !== 'AbortError') setFailed(true);
       });
     return () => controller.abort();
-  }, [studyUrl]);
+  }, [studyUrl, data]);
   return (
     <TimeProvider>
+      {!data && (
+        <link rel="preload" href={studyUrl} as="fetch" crossOrigin="anonymous" fetchPriority="low" />
+      )}
       <Browser preview={preview} data={data} failed={failed} />
     </TimeProvider>
   );
@@ -268,17 +273,14 @@ function Browser({ preview, data, failed }) {
   }, []);
   const [collapsed, setCollapsed] = useLayoutPreference('sidebarHidden', 0);
   const [mapOnly, setMapOnly] = useState(false);
-  const savedScroll = useRef(0);
   const sidebarLabel = collapsed ? 'Show sidebar' : 'Hide sidebar';
   const [extras, setExtras] = useState(false);
-  const [modal, setModal] = useState('');
   const search = useRef(null),
-    dialog = useRef(null),
-    main = useRef(null),
+    guide = useRef(null),
     list = useRef(null);
   // Accept typing immediately, but never report a partial set of search results.
   const query = data ? normalize(q) : '';
-  const opening = useMemo(() => makeStudy(preview.data), [preview]);
+  const [opening] = useState(() => makeStudy(preview.data));
   const study = useMemo(() => (data ? makeStudy(data, year) : opening), [data, year, opening]);
   const visible = useMemo(() => {
     const score = ranks[sort][1];
@@ -297,22 +299,8 @@ function Browser({ preview, data, failed }) {
   const detail = (!year && opening.groups.find((row) => row.id === g?.id)) || g;
   const observed = data ? study.aliases.length : preview.counts.observed;
   const matched = data ? study.aliases.filter((l) => l.pia.real).length : preview.counts.matched;
+  const matchedLabel = observed ? `Matched (${((100 * matched) / observed).toFixed(2)}%)` : 'Matched';
   const period = date(study.start) + ' – ' + date(study.end - 1);
-  const rows = [
-    ['addresses', 'PIA results', visible.reduce((n, g) => n + g.pias.length, 0)],
-    ['handoffs', 'Inferred handoffs', visible.reduce((n, g) => n + g.events.length, 0)],
-    [
-      'owners',
-      'Owner records',
-      visible.reduce((n, g) => n + g.owners.reports.length + g.owners.records.length, 0),
-    ],
-    [
-      'associations',
-      'Associations and sources',
-      visible.reduce((n, g) => n + g.owners.associations.reduce((m, a) => m + a.sources.length, 0), 0),
-    ],
-    ['flights', 'Flights for ' + g?.id, g?.total],
-  ];
   function reset() {
     setQuery('');
     setFilter('all');
@@ -331,17 +319,8 @@ function Browser({ preview, data, failed }) {
       box.scrollTop = previous && box.clientHeight >= 3 * el.offsetHeight ? previous.offsetTop : el.offsetTop;
     }
   }, [g, drawer, visible, collapsed, mapOnly]);
-  useEffect(() => {
-    main.current.scrollTop = 0;
-    savedScroll.current = 0;
-  }, [detail]);
-  const toggleMap = useCallback(() => {
-    if (!mapOnly) savedScroll.current = main.current.scrollTop;
-    setMapOnly(!mapOnly);
-    requestAnimationFrame(() => {
-      if (main.current) main.current.scrollTop = mapOnly ? savedScroll.current : 0;
-    });
-  }, [mapOnly]);
+  const rememberListScroll = usePanelScroll(list);
+  const toggleMap = useCallback(() => setMapOnly((value) => !value), []);
   useEffect(() => {
     const narrow = matchMedia('(max-width: 820px)');
     const closeDrawer = () => setDrawer(false);
@@ -369,35 +348,29 @@ function Browser({ preview, data, failed }) {
       narrow.removeEventListener('change', closeDrawer);
     };
   }, [drawer, mapOnly, setCollapsed, toggleMap]);
-  function open(name) {
-    setModal(name);
-    dialog.current.showModal();
-  }
   return (
     <>
-      <div className="explorer-bar" hidden={mapOnly}>
-        <header>
-          <button
-            className="icon-btn mobile"
-            aria-label="Browse aircraft"
-            aria-controls="sidebar"
-            aria-expanded={drawer}
-            onClick={() => setDrawer(true)}
-          >
-            <Menu />
-          </button>
-          <button
-            className="icon-btn sidebar-toggle"
-            aria-label={sidebarLabel}
-            title={sidebarLabel}
-            aria-controls="sidebar"
-            aria-expanded={!collapsed}
-            onClick={() => setCollapsed(collapsed ? 0 : 1)}
-          >
-            {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
-          </button>
-          <SiteNav />
-        </header>
+      <header className="explorer-bar" hidden={mapOnly}>
+        <button
+          className="icon-btn mobile"
+          aria-label="Browse aircraft"
+          aria-controls="sidebar"
+          aria-expanded={drawer}
+          onClick={() => setDrawer(true)}
+        >
+          <Menu />
+        </button>
+        <button
+          className="icon-btn sidebar-toggle"
+          aria-label={sidebarLabel}
+          title={sidebarLabel}
+          aria-controls="sidebar"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed(collapsed ? 0 : 1)}
+        >
+          {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+        </button>
+        <SiteNav />
         <div className="actions" role="group" aria-label="Explorer controls">
           <label className="period">
             <CalendarDays />
@@ -416,22 +389,19 @@ function Browser({ preview, data, failed }) {
             </select>
           </label>
           <TimeButton />
-          <button id="guide-open" aria-label="Data guide" disabled={!data} onClick={() => open('guide')}>
+          <button
+            id="guide-open"
+            aria-label="Data guide"
+            aria-haspopup="dialog"
+            disabled={!data}
+            onClick={() => guide.current.showModal()}
+          >
             <CircleHelp />
             <span>Data guide</span>
           </button>
-          <button
-            id="export"
-            className="primary"
-            aria-label="Export CSV"
-            disabled={!data || !g}
-            onClick={() => open('downloads')}
-          >
-            <Download />
-            <span>Export CSV</span>
-          </button>
         </div>
-      </div>
+        <DownloadButton disabled={!data || !g} study={study} groups={visible} current={g} year={year} />
+      </header>
       <div
         className={
           'layout' +
@@ -501,7 +471,7 @@ function Browser({ preview, data, failed }) {
             <div id="status">
               {[
                 ['all', 'All PIAs', observed],
-                ['matched', 'Matched', matched],
+                ['matched', matchedLabel, matched],
                 ['unresolved', 'Unresolved', observed - matched],
               ].map(([k, label, n]) => (
                 <button key={k} disabled={!data} aria-pressed={status === k} onClick={() => setStatus(k)}>
@@ -544,7 +514,7 @@ function Browser({ preview, data, failed }) {
               </select>
             </label>
           </div>
-          <div id="results" ref={list} aria-busy={!data && !failed}>
+          <div id="results" ref={list} onScroll={rememberListScroll} aria-busy={!data && !failed}>
             {visible.map((row) => (
               <Result
                 key={row.id}
@@ -562,10 +532,9 @@ function Browser({ preview, data, failed }) {
             )}
           </div>
         </ResizableSidebar>
-        <main ref={main} inert={drawer}>
+        <PageMain key={g?.id + '-' + year} inert={drawer} mapOnly={mapOnly}>
           {g ? (
             <Detail
-              key={g.id + '-' + year}
               group={detail}
               study={study}
               airports={(data || preview.data).airports}
@@ -585,40 +554,11 @@ function Browser({ preview, data, failed }) {
               {mapOnly && <button onClick={toggleMap}>Exit map only</button>}
             </div>
           )}
-        </main>
+        </PageMain>
       </div>
-      <dialog ref={dialog} id={modal} aria-label={modal === 'guide' ? 'Data guide' : 'Export CSV'}>
-        <form method="dialog">
-          <button className="icon-btn" aria-label="Close">
-            <X />
-          </button>
-        </form>
-        {modal === 'guide' ? (
-          <Guide study={study} data={data} />
-        ) : (
-          <>
-            <h2>Export CSV</h2>
-            <p>{period} · Filtered groups · UTC</p>
-            <div id="export-options">
-              {rows
-                .filter((r) => r[2])
-                .map(([k, label, n]) => (
-                  <button
-                    key={k}
-                    onClick={() => {
-                      download(k, visible, g, study, year);
-                      dialog.current.close();
-                    }}
-                  >
-                    <Download />
-                    {label}
-                    <span>{units(n, 'row')}</span>
-                  </button>
-                ))}
-            </div>
-          </>
-        )}
-      </dialog>
+      <Dialog ref={guide} id="guide" aria-label="Data guide">
+        {data && <Guide study={study} data={data} />}
+      </Dialog>
     </>
   );
 }

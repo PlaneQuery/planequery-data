@@ -1,7 +1,9 @@
 import { summarizeMappings } from '../../model';
+import { StudyDownloads } from '../DownloadButton';
 import { date, number } from '../format';
+import PageMain from '../PageMain';
 import SiteNav from '../SiteNav';
-import { readSnapshot } from '../snapshot';
+import { snapshot, studyUrl } from '../snapshot';
 import './about.css';
 
 export const metadata = {
@@ -10,10 +12,10 @@ export const metadata = {
 };
 
 // Compute the coverage once per build, from the same snapshot as the explorer.
-export const dynamic = 'force-static';
+export const ensureStatic = 'navigation';
 
-async function Methods() {
-  const data = JSON.parse(await readSnapshot());
+function Methods() {
+  const data = JSON.parse(snapshot);
   const results = summarizeMappings(data);
   return (
     <section>
@@ -47,8 +49,9 @@ export default function About() {
     <div className="about-page">
       <header>
         <SiteNav about />
+        <StudyDownloads studyUrl={studyUrl} />
       </header>
-      <main>
+      <PageMain>
         <article>
           <Methods />
           <section>
@@ -144,7 +147,7 @@ export default function About() {
             </p>
           </section>
         </article>
-      </main>
+      </PageMain>
     </div>
   );
 }

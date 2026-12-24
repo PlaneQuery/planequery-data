@@ -37,27 +37,25 @@ select { font-size: 13px }
 .primary:not(:disabled):hover { color: white; background: #1653c8 }
 kbd { font: 12px var(--mono); border: 1px solid var(--line); color: var(--sub); padding: 1px 5px; background: white; border-radius: 4px }
 
-.explorer-bar, .brand, .actions, .period, .heading, #list-controls, #list-controls label, .search, .identity,
+.actions, .period, .heading, #list-controls, #list-controls label, .search, .identity,
 .id-line, .metrics, #summary, .chart-heading, #legend, #legend span, .zoom, #stepper, .stepping,
 .comparison, .record-tools, #table-actions, .expanded div, .expanded span, .paging, #notice, .no-changes { display: flex; align-items: center }
-header, .actions {
-  height: var(--header); background: white; border-bottom: 1px solid var(--line);
-}
-/* Keep the sidebar button's column in the navigation while loading and on About. */
+/* Keep the brand, navigation and download action aligned on both pages. */
 header {
-  flex: 1; display: grid; grid-template-columns: 44px max-content 1fr;
-  align-items: center; padding-left: 21px;
+  display: grid; grid-template-columns: 44px 1fr auto auto; align-items: center;
+  height: var(--header); padding: 0 2.3vw 0 21px; background: white; border-bottom: 1px solid var(--line);
 }
-.brand { grid-column: 2; gap: 9px; color: var(--ink); text-decoration: none }
 .sidebar-toggle .lucide { width: 21px; height: 21px }
-.brand svg { color: var(--blue) }
-.brand strong { letter-spacing: -.85px; font-size: 22px }
-.site-nav { display: flex; align-self: stretch; gap: 22px; margin: 0 auto 0 30px; white-space: nowrap }
+.site-nav { grid-column: 2; display: flex; align-self: stretch; gap: 22px; white-space: nowrap }
 .site-nav a { display: flex; align-items: center; gap: 2px; color: #465976; font-weight: 550; text-decoration: none }
-.site-nav a:hover, .site-nav a[aria-current] { color: var(--blue) }
-.site-nav a[aria-current] { box-shadow: inset 0 -2px var(--blue) }
+.site-nav .brand { gap: 9px; margin-right: 8px; color: var(--ink) }
+.brand > svg { color: var(--blue) }
+.brand strong { letter-spacing: -.85px; font-size: 22px; font-weight: 700 }
+.site-nav a:hover, .site-nav a:focus-visible, .site-nav a[aria-current]:not(.brand) { color: var(--blue) }
+.site-nav a[aria-current], .site-nav a:hover { box-shadow: inset 0 -2px var(--blue) }
 .site-nav .lucide { width: 15px; height: 15px }
-.actions { gap: 23px; color: #465976; font-size: 13.5px; padding-right: 2.3vw }
+.download-button { grid-column: 4; grid-row: 1; font-size: 13.5px }
+.actions { gap: 23px; margin-right: 23px; color: #465976; font-size: 13.5px }
 .period { position: relative; gap: 9px; padding: 10px 12px; border: 1px solid #d9e1ec; border-radius: 8px; color: var(--ink); font-weight: 500 }
 .period .lucide { width: 16px; color: var(--muted) }
 .period .lucide-chevron-down { width: 14px; margin-left: 5px }
@@ -77,9 +75,16 @@ aside { container: results / inline-size; display: flex; flex-direction: column;
 .search input::placeholder { color: #77869c }
 .search input:not(:placeholder-shown)+kbd { display: none }
 #filters select { margin-top: 10px; padding: 9px; border: 1px solid #cad9ee; border-radius: 6px; width: 100%; color: var(--blue); background: #f9fbff }
-#status { display: flex; margin: 8px -20px 0; padding: 0 14px; border-bottom: 1px solid var(--line) }
+#status { display: flex; margin: 8px -20px 0; padding: 0 6px; border-bottom: 1px solid var(--line) }
 #status button { flex: 1; padding: 13px 0 14px; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; margin-bottom: -1px; border-bottom: 2px solid transparent }
 #status button b { font-size: 20px; color: var(--ink); letter-spacing: -.45px }
+@container results (width < 290px) {
+  #status button { font-size: 11px }
+}
+@container results (width < 260px) {
+  #status { padding-inline: 2px }
+  #status button { letter-spacing: -.25px }
+}
 #status button[aria-pressed=true], #tabs button[aria-pressed=true] { border-color: var(--blue); color: var(--blue) }
 #status button:disabled { opacity: 1; cursor: progress }
 #status button:enabled:hover, #status button:enabled:hover b, #status button[aria-pressed=true] b { color: var(--blue) }
@@ -221,14 +226,15 @@ dialog::backdrop { background: #0f203468 }
 dialog form { position: absolute; right: 16px; top: 16px }
 dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
 #coverage { color: var(--blue) }
-#export-options { margin: 18px 0 0 }
-#export-options button { width: 100%; padding: 15px 0; border-top: 1px solid var(--line); gap: 12px }
-#export-options span { margin-left: auto; color: var(--muted); font-size: 13px }
-#downloads { width: min(420px, 94vw) }
+.downloads { width: min(420px, 94vw) }
+.downloads [role=alert] button { color: var(--blue); text-decoration: underline }
+.download-options { margin-top: 18px }
+.download-options button { width: 100%; padding: 15px 0; border-top: 1px solid var(--line); gap: 12px; white-space: normal; text-align: left }
+.download-options span { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap }
 
 @media (max-width: 1230px) {
-  .site-nav { gap: 15px; margin-left: 20px }
-  .actions { gap: 12px }
+  .site-nav { gap: 15px }
+  .actions { gap: 12px; margin-right: 12px }
   .record-tools { padding: 0 16px }
   #tabs { gap: 18px }
   td, th { padding: 0 7px }
@@ -262,9 +268,9 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
   .comparison { flex-basis: 440px }
   .stepping { border: none; padding: 0 }
 }
-@media (min-width: 821px) and (max-width: 1100px), (max-width: 600px) {
-  #guide-open span, #export span { display: none }
-  #guide-open, #export { padding: 9px }
+@media (min-width: 821px) and (max-width: 1100px), (max-width: 490px) {
+  #guide-open span { display: none }
+  #guide-open { padding: 9px }
 }
 @media (max-width: 960px) {
   .aircraft { display: none }
@@ -278,21 +284,24 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
   h1 { font-size: 25px }
 }
 @media (max-width: 940px) {
-  .brand { gap: 5px }
+  .site-nav .brand { gap: 5px; margin-right: 0 }
   .brand strong { font-size: 19px }
-  .brand svg { width: 33px }
-  .site-nav { margin-left: 15px; gap: 12px; font-size: 13px }
-  .actions { gap: 7px }
+  .brand > svg { width: 33px }
+  .site-nav { gap: 12px; font-size: 13px }
+  .download-button { font-size: 13px; padding: 9px 10px }
+  .actions { gap: 7px; margin-right: 7px }
   .period { font-size: 12px; padding: 7px 10px }
 }
 @media (max-width: 820px) {
   :root { --header: 52px; --toolbar: 44px }
   .mobile { display: inline-flex !important }
   .sidebar-toggle { display: none }
-  .explorer-bar { display: block }
-  header { grid-template-columns: 39px max-content 1fr; padding: 0 12px }
-  .site-nav { margin: 0 0 0 auto; gap: 16px }
-  .actions { height: var(--toolbar); padding: 0 12px }
+  header { grid-template-columns: 39px 1fr auto auto; padding: 0 12px }
+  .explorer-bar { height: calc(var(--header) + var(--toolbar)); grid-template-rows: calc(var(--header) - 1px) 1fr }
+  .site-nav { gap: 16px }
+  .site-nav .brand { margin-right: auto }
+  .download-button { margin-left: 16px }
+  .actions { grid-column: 1 / -1; grid-row: 2; align-self: stretch; gap: 14px; margin: 0 -12px; padding: 0 12px; border-top: 1px solid var(--line) }
   .period { margin-right: auto; padding: 6px 0; border: none; font-size: 13px }
   .layout { display: block }
   main { height: 100%; padding: 0 16px 24px }
@@ -357,13 +366,18 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
   #notice { flex-wrap: wrap; gap: 6px }
   #notice span { flex: 1; min-width: 80% }
 }
+@media (max-width: 490px) {
+  .download-button span { display: none }
+  .download-button { padding: 9px }
+}
 @media (max-width: 440px) {
   .site-nav { gap: 8px; font-size: 12px }
+  .download-button { margin-left: 10px }
 }
 @media (max-width: 400px) {
   .brand strong { font-size: 17px }
-  header { grid-template-columns: 34px max-content 1fr }
-  .actions { gap: 1px }
+  header { grid-template-columns: 34px 1fr auto auto }
+  .actions { gap: 7px }
   .handoff td:nth-child(4) { grid-area: 3/2/3/5 }
   .handoff td:nth-child(5) { grid-area: 2/3/2/5; text-align: right }
   .handoff td:nth-child(4)::before { content: 'to  ' }
@@ -372,7 +386,7 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
   .site-nav .lucide { display: none }
 }
 @media (max-width: 360px) {
-  .brand svg { display: none }
+  .brand > svg { width: 27px }
 }
 
 .loading { min-height: 260px; display: grid; align-content: center; justify-items: center; color: var(--muted); gap: 12px }

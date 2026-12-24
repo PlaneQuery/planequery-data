@@ -1,6 +1,9 @@
 import { hostname, networkInterfaces } from 'node:os';
 
 const config = {
+  // Keep the explorer's state and scroll position when switching to About.
+  cacheComponents: true,
+  partialPrefetching: true,
   devIndicators: false,
   poweredByHeader: false,
   // Allow development assets and live reload through this server's own network names.

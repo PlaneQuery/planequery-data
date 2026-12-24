@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useRef } from 'react';
-import { Clock3, X } from 'lucide-react';
+import { Clock3 } from 'lucide-react';
+import Dialog from './Dialog';
 import { createTimeFormat } from './timeFormat.mjs';
 import { useHydratedState } from './useHydratedState';
 
@@ -57,12 +58,7 @@ export function TimeProvider({ children }) {
   return (
     <TimeContext.Provider value={format}>
       {children}
-      <dialog id="time-settings" ref={dialog} aria-labelledby="time-title">
-        <form method="dialog">
-          <button className="icon-btn" aria-label="Close">
-            <X />
-          </button>
-        </form>
+      <Dialog id="time-settings" ref={dialog} aria-labelledby="time-title">
         <h2 id="time-title">Time settings</h2>
         <fieldset>
           <legend>Time zone</legend>
@@ -82,7 +78,7 @@ export function TimeProvider({ children }) {
         <button className="primary" onClick={() => dialog.current.close()}>
           Done
         </button>
-      </dialog>
+      </Dialog>
     </TimeContext.Provider>
   );
 }

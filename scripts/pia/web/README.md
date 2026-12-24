@@ -35,8 +35,8 @@ The build uses the checked-in snapshot and requires no Python data preparation.
 
 Next.js prerenders the explorer, [About](http://localhost:3000/about) and
 `GET /api/study` at build time. About includes the calculated match rate
-without fetching the study in the browser. The explorer opens with ten
-complete aircraft histories and loads the full study in the background.
+and only requests the full study when you open **Download Data**. The explorer
+opens with ten complete aircraft histories and loads the full study in the background.
 The browser caches that file by content hash. Searches, filters and CSV
 exports run locally once the full study arrives.
 
@@ -55,6 +55,7 @@ the server, or `NEXT_PUBLIC_MAP_TILES=off npm run dev` for development.
 
 ## Arrange the view
 
+- Click **FAAPIA.org** to return from About to your current view in the explorer.
 - On desktop, drag the right edge of the results sidebar to resize it.
   Pull it toward the left edge to collapse it. The top-left button or `/`
   restores your previous width. You can also drag the left edge back out.
@@ -83,8 +84,12 @@ This browser remembers the panel sizes and collapsed sidebar across visits.
   Missing endpoints leave a flight in the table with no invented route.
 - Select a lane label to filter the flight list or a report dot to inspect
   that day's evidence. **Evidence** includes resolver reasons, dated links
-  and warnings. **Export CSV** saves results, handoffs, associations or owner records for
-  the filtered groups, or the flights of the selected group.
+  and warnings. **Download Data** saves CSV files for the filtered groups or
+  the selected aircraft’s flights. On About, downloads cover the full study.
+- **Download Data → All flights** saves one row per flight across all filtered
+  groups in the selected period. `reported_icao` is the address used on the flight.
+  `predicted_real_icao` is the group's real ICAO. It matches the reported address
+  for flights under the real ICAO and stays blank for unresolved PIAs.
 
 ## Review flight history
 
@@ -158,7 +163,7 @@ Search for `Elon Musk`, `Jeff Bezos` or `Executive Jet Management`. Select
 **Associations & sources** or open **Owners**. Each entry lists the role,
 aircraft, certificate issue date, available FAA registrant names and links
 to the original sources. The filters **With associations** and **With operators**
-limit the results. **Export CSV → Associations and sources** includes one row
+limit the results. **Download Data → Associations and sources** includes one row
 per source for all associations on the filtered aircraft.
 
 The bundled study has sourced associations for **114 of 268** matched real ICAOs.

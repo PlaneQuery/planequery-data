@@ -314,6 +314,7 @@ export default function RouteMap({ flights, real, selected = [], dayFlights = nu
   const mapRef = useRef(null);
   const zoomRef = useRef(null);
   const camera = useRef(null);
+  const viewport = useRef(null);
   const [view, setView] = useState('selection');
   const canShowDay = dayFlights != null && selected.length === 1;
   const mode = !selected.length ? 'all' : view === 'day' && !canShowDay ? 'selection' : view;
@@ -352,6 +353,8 @@ export default function RouteMap({ flights, real, selected = [], dayFlights = nu
       attributionControl: false,
     });
     mapRef.current = map;
+    // Leaflet is recreated when the explorer becomes visible after About.
+    if (viewport.current) map.setView(viewport.current.center, viewport.current.zoom);
     L.control.attribution({ prefix: false }).addTo(map);
     addBasemap(map);
     const zoom = enableMapZoom(map);
@@ -374,7 +377,7 @@ export default function RouteMap({ flights, real, selected = [], dayFlights = nu
       map.off('zoomstart dragstart', cancelFit);
       zoom.destroy();
       zoomRef.current = null;
-      camera.current = null;
+      viewport.current = { center: map.getCenter(), zoom: map.getZoom() };
       map.remove();
       mapRef.current = null;
     };
