@@ -593,7 +593,6 @@ body:has(.divider:active) { user-select: none }
   border: 1px solid #d9e1ec; border-radius: 7px; font-weight: 550;
 }
 #time-settings label:has(:checked) { background: var(--pale); color: #1e5ad2; border-color: #83acf8 }
-#time-settings label:has([value=auto]) { flex: 1.45 }
 #time-settings label:hover { border-color: var(--blue) }
 #time-settings label:has(:focus-visible) { outline: 2px solid var(--blue) }
 #time-settings input { cursor: pointer; position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0 }

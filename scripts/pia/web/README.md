@@ -91,9 +91,9 @@ This browser remembers the panel sizes and collapsed sidebar across visits.
 ## Time settings
 
 Use the clock in the header or between the two endpoints to choose **Local**
-or **UTC** and **Device default**, **12-hour** or **24-hour**. The first
-visit uses the browser's local time zone and default clock format. These
-choices are saved in this browser when local storage is available.
+or **UTC** and a **12-hour** or **24-hour** clock. The explorer starts with
+your local time zone and selects the clock format your device uses. This
+browser remembers any changes when local storage is available.
 
 The selected time zone applies to flight times, handoff times and the
 departure day menu. A flight crossing midnight belongs to the day it took

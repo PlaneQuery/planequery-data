@@ -36,6 +36,8 @@ export function TimeProvider({ children }) {
       // In private sessions the in-memory preference still works.
     }
   }
+
+  const selected = { zone: settings.zone, clock: format.hour12 ? '12' : '24' };
   function option(name, value, label) {
     return (
       <label>
@@ -43,7 +45,7 @@ export function TimeProvider({ children }) {
           type="radio"
           name={name}
           value={value}
-          checked={settings[name] === value}
+          checked={selected[name] === value}
           onChange={() => choose(name, value)}
         />
         {label}
@@ -68,7 +70,6 @@ export function TimeProvider({ children }) {
         <p>Local time uses {format.localZone.replaceAll('_', ' ')}.</p>
         <fieldset>
           <legend>Clock format</legend>
-          {option('clock', 'auto', 'Device default')}
           {option('clock', '12', '12-hour')}
           {option('clock', '24', '24-hour')}
         </fieldset>
