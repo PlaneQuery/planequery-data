@@ -23,35 +23,12 @@ async function Methods() {
           {date(data.first)} – {date(data.last)} UTC
         </span>
       </div>
-      <dl className="study-totals">
-        <div>
-          <dt>PIAs observed</dt>
-          <dd>{number(results.observed)}</dd>
-        </div>
-        <div>
-          <dt>Matched PIAs</dt>
-          <dd>{number(results.matched)}</dd>
-        </div>
-        <div>
-          <dt>Real ICAOs</dt>
-          <dd>{number(results.real)}</dd>
-        </div>
-        <div>
-          <dt>Unresolved PIAs</dt>
-          <dd>{number(results.unresolved)}</dd>
-        </div>
-      </dl>
       <p>
         We derive flights from ADSB.lol <span className="keep-together">ADS-B data</span>{' '}
         <ExternalLink href="https://github.com/PlaneQuery/planequery-data/tree/main/src/flights#readme">
           using an algorithm and neural network
         </ExternalLink>
         . We map PIA ICAO addresses to their real ICAO addresses using evidence such as recurring callsigns and flight history, along with a CP-SAT graph solver to determine the most likely matches. ChatGPT 6.3 Astra Ultra, running in Codex's persistent mode, spent 23 hours improving a hand-written CP-SAT graph architecture. The resulting system can identify {results.observed ? ((100 * results.matched) / results.observed).toFixed(2) + '%' : '—'} of PIA ICAO addresses with 99% accuracy, as validated against ground-truth mappings obtained from ground control and aircraft with poor operational security (OPSEC), such as those broadcasting their tail numbers as callsigns.
-      </p>
-
-      <p>
-        These matches are predictions. A match does not establish who was aboard. Open <strong>Evidence</strong>{' '}
-        in the explorer to see why we linked two addresses or left a PIA unresolved.
       </p>
     </section>
   );
