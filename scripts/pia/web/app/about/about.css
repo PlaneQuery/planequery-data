@@ -34,7 +34,6 @@
 .methods dd { margin: 0 }
 
 @media (max-width: 820px) {
-  .about-page { --header: 58px }
   .about-page main { padding-inline: 20px }
   .about-page article { font-size: 15px }
   .about-page h2 { font-size: 20px }

@@ -332,28 +332,30 @@ function Explorer({ data }) {
   }
   return (
     <>
-      <header hidden={mapOnly}>
-        <button
-          className="icon-btn mobile"
-          aria-label="Browse aircraft"
-          aria-controls="sidebar"
-          aria-expanded={drawer}
-          onClick={() => setDrawer(true)}
-        >
-          <Menu />
-        </button>
-        <button
-          className="icon-btn sidebar-toggle"
-          aria-label={sidebarLabel}
-          title={sidebarLabel}
-          aria-controls="sidebar"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed(collapsed ? 0 : 1)}
-        >
-          {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
-        </button>
-        <SiteNav />
-        <div className="actions">
+      <div className="explorer-bar" hidden={mapOnly}>
+        <header>
+          <button
+            className="icon-btn mobile"
+            aria-label="Browse aircraft"
+            aria-controls="sidebar"
+            aria-expanded={drawer}
+            onClick={() => setDrawer(true)}
+          >
+            <Menu />
+          </button>
+          <button
+            className="icon-btn sidebar-toggle"
+            aria-label={sidebarLabel}
+            title={sidebarLabel}
+            aria-controls="sidebar"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed(collapsed ? 0 : 1)}
+          >
+            {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </button>
+          <SiteNav />
+        </header>
+        <div className="actions" role="group" aria-label="Explorer controls">
           <label className="period">
             <CalendarDays />
             {period}
@@ -385,7 +387,7 @@ function Explorer({ data }) {
             <span>Export CSV</span>
           </button>
         </div>
-      </header>
+      </div>
       <div
         className={
           'layout' +
