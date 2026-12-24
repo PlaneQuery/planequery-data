@@ -48,37 +48,7 @@ async function Methods() {
         </ExternalLink>
         . We map PIA ICAO addresses to their real ICAO addresses using evidence such as recurring callsigns and flight history, along with a CP-SAT graph solver to determine the most likely matches. ChatGPT 6.3 Astra Ultra, running in Codex's persistent mode, spent 23 hours improving a hand-written CP-SAT graph architecture. The resulting system can identify {results.observed ? ((100 * results.matched) / results.observed).toFixed(2) + '%' : '—'} of PIA ICAO addresses with 99% accuracy, as validated against ground-truth mappings obtained from ground control and aircraft with poor operational security (OPSEC), such as those broadcasting their tail numbers as callsigns.
       </p>
-      <dl className="methods">
-        <div>
-          <dt>{number(results.registrations)}</dt>
-          <dd>
-            <strong>Registrations.</strong> A callsign or flight plan revealed a tail number. We used it to
-            look up the aircraft’s registered ICAO address.
-          </dd>
-        </div>
-        <div>
-          <dt>{number(results.histories)}</dt>
-          <dd>
-            <strong>Flight histories.</strong> We looked for arrivals under one address followed by departures
-            from the same airport under another. We compared timing, routes and equipment to rule out
-            unlikely matches.
-          </dd>
-        </div>
-        <div>
-          <dt>{number(results.sequences)}</dt>
-          <dd>
-            <strong>Address sequences.</strong> The solver linked flights in time order to find combinations
-            of PIAs that filled gaps in one aircraft’s schedule without overlapping flights.
-          </dd>
-        </div>
-        <div>
-          <dt>{number(results.other)}</dt>
-          <dd>
-            <strong>Other evidence.</strong> We also checked for address changes in ADS-B transmissions,
-            recurring callsigns, linked flight plans and registration changes.
-          </dd>
-        </div>
-      </dl>
+
       <p>
         These matches are predictions. A match does not establish who was aboard. Open <strong>Evidence</strong>{' '}
         in the explorer to see why we linked two addresses or left a PIA unresolved.
