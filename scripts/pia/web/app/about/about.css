@@ -8,6 +8,8 @@
 .about-page h2 { font-size: 22px; line-height: 1.3 }
 .about-page h3 { font-size: inherit; margin: 18px 0 0 }
 .about-page p, .about-page ul { margin: 14px 0 0 }
+.about-page :is(p, li, .methods dd) { font-variant-numeric: normal }
+.about-page .keep-together { white-space: nowrap }
 .about-page ul { padding-left: 21px }
 .about-page li { padding-left: 4px }
 .about-page li + li { margin-top: 9px }

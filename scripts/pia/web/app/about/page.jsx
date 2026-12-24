@@ -131,7 +131,7 @@ export default function About() {
                 <a href="https://adsb.lol/" target="_blank" rel="noreferrer">
                   ADSB.lol
                 </a>
-                , for ADS-B data.
+                , for <span className="keep-together">ADS-B data</span>.
               </li>
             </ul>
           </section>
