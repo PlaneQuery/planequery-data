@@ -1,6 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { makeStudy, normalize, ownerOn, ownerFocus, searchGroup } = require('../../scripts/pia/web/model.js');
+const {
+  makeStudy,
+  summarizeMappings,
+  normalize,
+  ownerOn,
+  ownerFocus,
+  searchGroup,
+} = require('../../scripts/pia/web/model.js');
 
 const windowDates = { first: '2025-12-31', last: '2026-01-01' };
 const hour = 3_600_000;
@@ -207,6 +214,21 @@ test('dated links are searchable only in their window and never assign the sugge
   assert.ok(searchGroup(after, 'DEF456') && !searchGroup(before, 'DEF456'));
   assert.ok(!searchGroup(before, normalize('Other')));
   assert.equal(before.real, null);
+});
+
+test('About counts each predicted PIA once by method across the full study', () => {
+  const data = require('../../scripts/pia/web/snapshot/study.json');
+  assert.deepEqual(summarizeMappings(data), {
+    observed: 754,
+    matched: 379,
+    real: 268,
+    unresolved: 375,
+    piaFlights: 37616,
+    registrations: 218,
+    histories: 105,
+    sequences: 33,
+    other: 23,
+  });
 });
 
 test('server snapshot reconciles with the combined and annual study exports', () => {

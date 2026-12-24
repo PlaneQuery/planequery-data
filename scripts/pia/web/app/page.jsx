@@ -20,6 +20,7 @@ import { date, month, number, units } from './format';
 import { download } from './download';
 import Detail from './Detail';
 import { useLayoutPreference } from './ResizableView';
+import SiteNav from './SiteNav';
 
 const filters = {
   all: ['All results', () => true],
@@ -340,14 +341,7 @@ function Explorer({ data }) {
         >
           {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </button>
-        <div className="brand">
-          <svg viewBox="0 0 42 40" width="42" height="40" fill="currentColor" aria-hidden="true">
-            <path d="M5 24C4 11 19 0 32 9C20 4 9 15 10 24C10 32 19 38 31 31C21 42 5 37 5 24Z" />
-            <path d="M3 30L20 19 13 11 17 10 28 15 36 11Q42 9 40 13L31 20 30 32 27 34 24 24 13 28 3 32Z" />
-          </svg>
-          <strong>PlaneQuery</strong>
-          <span>PIA Explorer</span>
-        </div>
+        <SiteNav />
         <div className="actions">
           <label className="period">
             <CalendarDays />
@@ -578,17 +572,21 @@ export default function Page() {
       });
     return () => controller.abort();
   }, []);
-  if (failed)
-    return (
-      <div className="loading" role="alert">
-        Unable to load the PIA study. <button onClick={() => location.reload()}>Retry</button>
-      </div>
-    );
-  if (!data)
-    return (
-      <div className="loading" role="status">
-        Loading PIA results…
-      </div>
-    );
-  return <Explorer data={data} />;
+  if (data) return <Explorer data={data} />;
+  return (
+    <>
+      <header>
+        <SiteNav />
+      </header>
+      {failed ? (
+        <div className="loading" role="alert">
+          Unable to load the PIA study. <button onClick={() => location.reload()}>Retry</button>
+        </div>
+      ) : (
+        <div className="loading" role="status">
+          Loading PIA results…
+        </div>
+      )}
+    </>
+  );
 }

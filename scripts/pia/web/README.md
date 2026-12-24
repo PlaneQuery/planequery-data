@@ -1,4 +1,4 @@
-# PlaneQuery PIA Explorer
+# FAAPIA.org · PIA Explorer
 
 Browse the [2025–2026 PIA study](../../../src/pia/pia.md) in a Next.js app.
 The source, lockfile and [study snapshot](snapshot/study.json) live in Git.
@@ -24,10 +24,14 @@ Both `npm start` and `npm run dev` listen on all IPv4 interfaces by default.
 Use `npm start -- --hostname 127.0.0.1` for local-only access or
 `npm start -- --port 3200` to change the port.
 
-The browser reads the entire study from `GET /api/study` once on page load.
+The explorer reads the entire study from `GET /api/study` once on page load.
 Searches, filters and CSV exports run in the browser. Anyone who can reach
 the server can download the snapshot. For a shared deployment, put the
 server behind your access controls.
+
+The [About page](http://localhost:3000/about) summarizes the full study by
+matching method and links to the sources and issue tracker. The server reads
+the same snapshot for those totals, so refreshing the data updates both pages.
 
 Leaflet requests [OpenStreetMap](https://www.openstreetmap.org/copyright)
 tiles for the current viewport. The tile requests use the site origin as
