@@ -85,6 +85,14 @@ async function Methods() {
   );
 }
 
+function ExternalLink({ href, children }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  );
+}
+
 export default function About() {
   return (
     <div className="about-page">
@@ -103,35 +111,22 @@ export default function About() {
             <h2>Credits</h2>
             <ul>
               <li>
-                <a
-                  href="https://www.researchgate.net/publication/351467550_Flying_in_Private_Mode_Understanding_and_Improving_the_Privacy_ICAO_Address_Program"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Michel &amp; Strohmeier (2021),{' '}
-                  <cite>Flying in Private Mode</cite>
-                </a>
+                <ExternalLink href="https://www.researchgate.net/publication/351467550_Flying_in_Private_Mode_Understanding_and_Improving_the_Privacy_ICAO_Address_Program">
+                  Michel &amp; Strohmeier (2021), <cite>Flying in Private Mode</cite>
+                </ExternalLink>
                 , for laying out the theoretical framework for the Graph Solver.
               </li>
               <li>
-                <a href="https://grndcntrl.net/" target="_blank" rel="noreferrer">
-                  GroundControl/Jack Sweeney
-                </a>{' '}
-                for providing invaluable ground-truth data for algorithm development and the{' '}
-                <a
-                  href="https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg/edit?pli=1&gid=1440833509#gid=1440833509"
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <ExternalLink href="https://grndcntrl.net/">GroundControl/Jack Sweeney</ExternalLink> for
+                providing invaluable ground-truth data for algorithm development and the{' '}
+                <ExternalLink href="https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg/edit?pli=1&gid=1440833509#gid=1440833509">
                   operator database
-                </a>
+                </ExternalLink>
                 .
               </li>
               <li>
-                <a href="https://adsb.lol/" target="_blank" rel="noreferrer">
-                  ADSB.lol
-                </a>
-                , for <span className="keep-together">ADS-B data</span>.
+                <ExternalLink href="https://adsb.lol/">ADSB.lol</ExternalLink>, for{' '}
+                <span className="keep-together">ADS-B data</span>.
               </li>
             </ul>
           </section>
@@ -139,58 +134,69 @@ export default function About() {
             <h2>Justification</h2>
             <p>
               Modifying a car’s license plate is illegal. With the introduction of the{' '}
-              <a href="https://www.faa.gov/air_traffic/technology/equipadsb/privacy">
+              <ExternalLink href="https://www.faa.gov/air_traffic/technology/equipadsb/privacy">
                 FAA Privacy ICAO Address Program (PIA)
-              </a>{' '}
+              </ExternalLink>{' '}
               in 2019, modifying an aircraft’s equivalent of a license plate became legal, allowing aircraft
               to fly anonymously.
             </p>
             <p>
               Identifying aircraft has value. Aircraft can be used for nefarious activities (see{' '}
-              <a href="https://en.wikipedia.org/wiki/Lolita_Express">Lolita Express</a>). Aircraft flying
-              overhead can be intrusive and/or annoying. With the proliferation of delivery drones and eVTOL
-              aircraft, knowing who is flying over your house will become increasingly important.
+              <ExternalLink href="https://en.wikipedia.org/wiki/Lolita_Express">Lolita Express</ExternalLink>
+              ). Aircraft flying overhead can be intrusive and/or annoying. With the proliferation of delivery
+              drones and eVTOL aircraft, knowing who is flying over your house will become increasingly
+              important.
             </p>
             <h3>Examples:</h3>
             <ul>
               <li>
-                <a href="https://www.reddit.com/r/ADSB/comments/bijgeq/i_need_a_favour_please/">
+                <ExternalLink href="https://www.reddit.com/r/ADSB/comments/bijgeq/i_need_a_favour_please/">
                   https://www.reddit.com/r/ADSB/comments/bijgeq/i_need_a_favour_please/
-                </a>
+                </ExternalLink>
               </li>
               <li>
-                <a href="https://www.reddit.com/r/drones/comments/1vvsy6i/i_logged_every_delivery_drone_over_my_house_for/">
+                <ExternalLink href="https://www.reddit.com/r/drones/comments/1vvsy6i/i_logged_every_delivery_drone_over_my_house_for/">
                   https://www.reddit.com/r/drones/comments/1vvsy6i/i_logged_every_delivery_drone_over_my_house_for/
-                </a>
+                </ExternalLink>
               </li>
             </ul>
             <p>
               General aviation, including private jets and the PIA program, is subsidized by fees paid by
               commercial airline passengers (
-              <a href="https://www.gao.gov/assets/gao-07-773r.pdf#page=4">United States GAO report</a>;{' '}
-              <a href="https://chatgpt.com/share/6a909523-031c-83ea-bab3-eff944281c31">ChatGPT</a>).
-              It is not in the interest of the general public for a small number of aircraft to hide their identities.
+              <ExternalLink href="https://www.gao.gov/assets/gao-07-773r.pdf#page=4">
+                United States GAO report
+              </ExternalLink>
+              ;{' '}
+              <ExternalLink href="https://chatgpt.com/share/6a909523-031c-83ea-bab3-eff944281c31">
+                ChatGPT
+              </ExternalLink>
+              ). It is not in the interest of the general public for a small number of aircraft to hide their
+              identities.
             </p>
           </section>
           <section>
             <h2>Contributors</h2>
             <ul>
               <li>
-                <a href="https://github.com/PlaneQuery/planequery-data/issues">Open a GitHub issue</a> with
-                evidence of a PIA mapping, or report any mapping you believe is incorrect.
+                <ExternalLink href="https://github.com/PlaneQuery/planequery-data/issues">
+                  Open a GitHub issue
+                </ExternalLink>{' '}
+                with evidence of a PIA mapping, or report any mapping you believe is incorrect.
               </li>
               <li>
-                Looking for an Operations Research problem? Help improve the graph solver and/or the
-                ADS-B → flights algorithm.
+                Looking for an Operations Research problem? Help improve the graph solver and/or the ADS-B →
+                flights algorithm.
               </li>
               <li>
                 Improve the UI, with the goal of eventually merging the ADS-B → flights algorithm and PIA
-                functionality into <a href="https://github.com/wiedehopf/tar1090">tar1090</a>/
-                <a href="https://github.com/wiedehopf/readsb">readsb</a>.
+                functionality into{' '}
+                <ExternalLink href="https://github.com/wiedehopf/tar1090">tar1090</ExternalLink>/
+                <ExternalLink href="https://github.com/wiedehopf/readsb">readsb</ExternalLink>.
               </li>
             </ul>
             <p>
-              All code is <a href="https://github.com/PlaneQuery/planequery-data">open source</a>.
+              All code is{' '}
+              <ExternalLink href="https://github.com/PlaneQuery/planequery-data">open source</ExternalLink>.
             </p>
           </section>
         </article>
