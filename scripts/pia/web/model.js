@@ -121,6 +121,26 @@ function searchGroup(g, q) {
   );
 }
 
+// Count each matched PIA once, by its primary reason. Dated evidence alone
+// never assigns an address for the full period.
+function summarizeMappings({ pias, flights }) {
+  const matched = pias.filter((p) => p.real);
+  const registrations = matched.filter((p) => p.reason === 'registration').length;
+  const histories = matched.filter((p) => p.reason === 'history' || p.reason === 'model_history').length;
+  const sequences = matched.filter((p) => p.reason === 'sequence').length;
+  return {
+    observed: pias.length,
+    matched: matched.length,
+    real: new Set(matched.map((p) => p.real)).size,
+    unresolved: pias.length - matched.length,
+    piaFlights: pias.reduce((n, p) => n + flights[p.id].length, 0),
+    registrations,
+    histories,
+    sequences,
+    other: matched.length - registrations - histories - sequences,
+  };
+}
+
 function makeStudy(data, year) {
   const first = Date.parse(data.first);
   const start = year ? Math.max(first, Date.UTC(year, 0)) : first;
@@ -203,6 +223,7 @@ function makeStudy(data, year) {
 
 module.exports = {
   makeStudy,
+  summarizeMappings,
   isoDay,
   utcDay,
   DAY,

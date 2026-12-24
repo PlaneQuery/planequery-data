@@ -1,0 +1,185 @@
+import { summarizeMappings } from '../../model';
+import { date, number } from '../format';
+import SiteNav from '../SiteNav';
+import { readSnapshot } from '../snapshot';
+import './about.css';
+
+export const metadata = {
+  title: 'About',
+  description: 'How FAAPIA.org matches privacy addresses to aircraft, the results and how to contribute.',
+};
+
+// Keep the totals in sync with /api/study when the snapshot is refreshed.
+export const dynamic = 'force-dynamic';
+
+async function Methods() {
+  const data = JSON.parse(await readSnapshot());
+  const results = summarizeMappings(data);
+  return (
+    <section>
+      <div className="study-heading">
+        <h2>Methods / Results</h2>
+        <span>
+          {date(data.first)} – {date(data.last)} UTC
+        </span>
+      </div>
+      <dl className="study-totals">
+        <div>
+          <dt>PIAs observed</dt>
+          <dd>{number(results.observed)}</dd>
+        </div>
+        <div>
+          <dt>Matched PIAs</dt>
+          <dd>{number(results.matched)}</dd>
+        </div>
+        <div>
+          <dt>Real ICAOs</dt>
+          <dd>{number(results.real)}</dd>
+        </div>
+        <div>
+          <dt>Unresolved PIAs</dt>
+          <dd>{number(results.unresolved)}</dd>
+        </div>
+      </dl>
+      <p>
+        We reconstructed {number(results.piaFlights)} flights under PIAs from ADS-B reports. Several PIAs can
+        map to the same real ICAO. We count each PIA ICAO → real ICAO mapping once, grouped by the method
+        that identified it.
+      </p>
+      <dl className="methods">
+        <div>
+          <dt>{number(results.registrations)}</dt>
+          <dd>
+            <strong>Registrations.</strong> A callsign or flight plan revealed a tail number. We used it to
+            look up the aircraft’s registered ICAO address.
+          </dd>
+        </div>
+        <div>
+          <dt>{number(results.histories)}</dt>
+          <dd>
+            <strong>Flight histories.</strong> We looked for arrivals under one address followed by departures
+            from the same airport under another. We compared timing, routes and equipment to rule out
+            unlikely matches.
+          </dd>
+        </div>
+        <div>
+          <dt>{number(results.sequences)}</dt>
+          <dd>
+            <strong>Address sequences.</strong> The solver linked flights in time order to find combinations
+            of PIAs that filled gaps in one aircraft’s schedule without overlapping flights.
+          </dd>
+        </div>
+        <div>
+          <dt>{number(results.other)}</dt>
+          <dd>
+            <strong>Other evidence.</strong> We also checked for address changes in ADS-B transmissions,
+            recurring callsigns, linked flight plans and registration changes.
+          </dd>
+        </div>
+      </dl>
+      <p>
+        These matches are predictions. A match does not establish who was aboard. Open <strong>Evidence</strong>{' '}
+        in the explorer to see why we linked two addresses or left a PIA unresolved.
+      </p>
+    </section>
+  );
+}
+
+export default function About() {
+  return (
+    <div className="about-page">
+      <header>
+        <SiteNav about />
+      </header>
+      <main>
+        <article>
+          <h1>About FAAPIA.org</h1>
+          <p>
+            FAAPIA.org is an independent project that uses historical flight data to match an aircraft’s
+            temporary Privacy ICAO Address (PIA) to its registered ICAO address.
+          </p>
+          <Methods />
+          <section>
+            <h2>Credits</h2>
+            <ul>
+              <li>
+                Michel &amp; Strohmeier (2021) laid out the theoretical framework for the Graph Solver in{' '}
+                <a href="https://www.researchgate.net/publication/351467550_Flying_in_Private_Mode_Understanding_and_Improving_the_Privacy_ICAO_Address_Program">
+                  <cite>Flying in Private Mode</cite>
+                </a>.
+              </li>
+              <li>
+                <a href="https://grndcntrl.net/">GroundControl</a> and Jack Sweeney provided invaluable
+                ground-truth data for algorithm development and the{' '}
+                <a href="https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg/edit?pli=1&gid=1440833509#gid=1440833509">
+                  operator database
+                </a>.
+              </li>
+              <li>
+                <a href="https://adsb.lol/">ADSB.lol</a> provided the ADS-B data under the{' '}
+                <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License</a>.
+              </li>
+            </ul>
+          </section>
+          <section>
+            <h2>Justification</h2>
+            <p>
+              Modifying a car’s license plate is illegal. With the introduction of the{' '}
+              <a href="https://www.faa.gov/air_traffic/technology/equipadsb/privacy">
+                FAA Privacy ICAO Address Program (PIA)
+              </a>{' '}
+              in 2019, modifying an aircraft’s equivalent of a license plate became legal, allowing aircraft
+              to fly anonymously.
+            </p>
+            <p>
+              Identifying aircraft has value. Aircraft can be used for nefarious activities (see{' '}
+              <a href="https://en.wikipedia.org/wiki/Lolita_Express">Lolita Express</a>). Aircraft flying
+              overhead can be intrusive and/or annoying. With the proliferation of delivery drones and eVTOL
+              aircraft, knowing who is flying over your house will become increasingly important.
+            </p>
+            <h3>Examples:</h3>
+            <ul>
+              <li>
+                <a href="https://www.reddit.com/r/ADSB/comments/bijgeq/i_need_a_favour_please/">
+                  https://www.reddit.com/r/ADSB/comments/bijgeq/i_need_a_favour_please/
+                </a>
+              </li>
+              <li>
+                <a href="https://www.reddit.com/r/drones/comments/1vvsy6i/i_logged_every_delivery_drone_over_my_house_for/">
+                  https://www.reddit.com/r/drones/comments/1vvsy6i/i_logged_every_delivery_drone_over_my_house_for/
+                </a>
+              </li>
+            </ul>
+            <p>
+              General aviation, including private jets and the PIA program, is subsidized by fees paid by
+              commercial airline passengers (
+              <a href="https://www.gao.gov/assets/gao-07-773r.pdf#page=4">United States GAO report</a>; ChatGPT).
+              It is not in the interest of the general public for a small number of aircraft to hide their identities.
+            </p>
+          </section>
+          <section>
+            <h2>Contributors</h2>
+            <ul>
+              <li>
+                <a href="https://github.com/PlaneQuery/planequery-data/issues">Open a GitHub issue</a> with
+                evidence of a PIA mapping, or report any mapping you believe is incorrect.
+              </li>
+              <li>
+                Looking for an Operations Research problem? Help improve the graph solver and/or the
+                ADS-B → flights algorithm.
+              </li>
+              <li>
+                Improve the UI, with the goal of eventually merging the ADS-B → flights algorithm and PIA
+                functionality into <a href="https://github.com/wiedehopf/tar1090">tar1090</a>/
+                <a href="https://github.com/wiedehopf/readsb">readsb</a>.
+              </li>
+            </ul>
+            <p>
+              All code is <a href="https://github.com/PlaneQuery/planequery-data">open source</a>.
+            </p>
+          </section>
+        </article>
+      </main>
+    </div>
+  );
+}
