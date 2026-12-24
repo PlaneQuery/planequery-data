@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="A blue ghost with wings and cockpit windows for eyes">
+  <style>@media (max-width: 20px) and (prefers-color-scheme: dark) { .body {fill: #4884fb} }</style>
+  <path class="body" fill="#2465df" d="M0 34L13 27V23C13 12 21 4 32 4S51 12 51 23V27L64 34V41L51 38V59L41.5 53L32 60L22.5 53L13 59V38L0 41Z"/>
+  <path fill="#fff" d="M18 23L30 20V29L18 32ZM46 23L34 20V29L46 32Z"/>
+</svg>

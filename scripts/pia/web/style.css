@@ -49,7 +49,7 @@ header {
 .site-nav { grid-column: 2; display: flex; align-self: stretch; gap: 22px; white-space: nowrap }
 .site-nav a { display: flex; align-items: center; gap: 2px; color: #465976; font-weight: 550; text-decoration: none }
 .site-nav .brand { gap: 9px; margin-right: 8px; color: var(--ink) }
-.brand > svg { color: var(--blue) }
+.brand > img { height: auto }
 .brand strong { letter-spacing: -.85px; font-size: 22px; font-weight: 700 }
 .site-nav a:hover, .site-nav a:focus-visible, .site-nav a[aria-current]:not(.brand) { color: var(--blue) }
 .site-nav a[aria-current], .site-nav a:hover { box-shadow: inset 0 -2px var(--blue) }
@@ -286,7 +286,7 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
 @media (max-width: 940px) {
   .site-nav .brand { gap: 5px; margin-right: 0 }
   .brand strong { font-size: 19px }
-  .brand > svg { width: 33px }
+  .brand > img { width: 33px }
   .site-nav { gap: 12px; font-size: 13px }
   .download-button { font-size: 13px; padding: 9px 10px }
   .actions { gap: 7px; margin-right: 7px }
@@ -386,7 +386,7 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
   .site-nav .lucide { display: none }
 }
 @media (max-width: 360px) {
-  .brand > svg { width: 27px }
+  .brand > img { width: 27px }
 }
 
 .loading { min-height: 260px; display: grid; align-content: center; justify-items: center; color: var(--muted); gap: 12px }
