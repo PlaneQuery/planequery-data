@@ -42,9 +42,11 @@ async function Methods() {
         </div>
       </dl>
       <p>
-        We reconstructed {number(results.piaFlights)} flights under PIAs from ADS-B reports. Several PIAs can
-        map to the same real ICAO. We count each PIA ICAO → real ICAO mapping once, grouped by the method
-        that identified it.
+        We derive flights from ADSB.lol <span className="keep-together">ADS-B data</span>{' '}
+        <ExternalLink href="https://github.com/PlaneQuery/planequery-data/tree/main/src/flights#readme">
+          using an algorithm and neural network
+        </ExternalLink>
+        . We map PIA ICAO addresses to their real ICAO addresses using evidence such as recurring callsigns and flight history, along with a CP-SAT graph solver to determine the most likely matches. ChatGPT 6.3 Astra Ultra, running in Codex's persistent mode, spent 23 hours improving a hand-written CP-SAT graph architecture. The resulting system can identify {results.observed ? ((100 * results.matched) / results.observed).toFixed(2) + '%' : '—'} of PIA ICAO addresses with 99% accuracy, as validated against ground-truth mappings obtained from ground control and aircraft with poor operational security (OPSEC), such as those broadcasting their tail numbers as callsigns.
       </p>
       <dl className="methods">
         <div>
@@ -101,11 +103,6 @@ export default function About() {
       </header>
       <main>
         <article>
-          <h1>About FAAPIA.org</h1>
-          <p>
-            FAAPIA.org is an independent project that uses historical flight data to match an aircraft’s
-            temporary Privacy ICAO Address (PIA) to its registered ICAO address.
-          </p>
           <Methods />
           <section>
             <h2>Credits</h2>
