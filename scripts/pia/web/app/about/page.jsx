@@ -103,21 +103,35 @@ export default function About() {
             <h2>Credits</h2>
             <ul>
               <li>
-                Michel &amp; Strohmeier (2021) laid out the theoretical framework for the Graph Solver in{' '}
-                <a href="https://www.researchgate.net/publication/351467550_Flying_in_Private_Mode_Understanding_and_Improving_the_Privacy_ICAO_Address_Program">
+                <a
+                  href="https://www.researchgate.net/publication/351467550_Flying_in_Private_Mode_Understanding_and_Improving_the_Privacy_ICAO_Address_Program"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Michel &amp; Strohmeier (2021),{' '}
                   <cite>Flying in Private Mode</cite>
-                </a>.
+                </a>
+                , for laying out the theoretical framework for the Graph Solver.
               </li>
               <li>
-                <a href="https://grndcntrl.net/">GroundControl</a> and Jack Sweeney provided invaluable
-                ground-truth data for algorithm development and the{' '}
-                <a href="https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg/edit?pli=1&gid=1440833509#gid=1440833509">
+                <a href="https://grndcntrl.net/" target="_blank" rel="noreferrer">
+                  GroundControl/Jack Sweeney
+                </a>{' '}
+                for providing invaluable ground-truth data for algorithm development and the{' '}
+                <a
+                  href="https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg/edit?pli=1&gid=1440833509#gid=1440833509"
+                  target="_blank"
+                  rel="noreferrer"
+                >
                   operator database
-                </a>.
+                </a>
+                .
               </li>
               <li>
-                <a href="https://adsb.lol/">ADSB.lol</a> provided the ADS-B data under the{' '}
-                <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License</a>.
+                <a href="https://adsb.lol/" target="_blank" rel="noreferrer">
+                  ADSB.lol
+                </a>
+                , for ADS-B data.
               </li>
             </ul>
           </section>
