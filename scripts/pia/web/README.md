@@ -67,6 +67,33 @@ This browser remembers the panel sizes and collapsed sidebar across visits.
   and warnings. **Export CSV** saves results, handoffs, associations or owner records for
   the filtered groups, or the flights of the selected group.
 
+## Review flight history
+
+- Change **Handoff** to **Flight** between the arrow buttons, including in
+  **Map only**. This starts on the departure after the handoff. Switching
+  back selects the nearest handoff.
+- Use **←** and **→** to step through flights. Use **Shift + ←** and
+  **Shift + →** to jump to the first flight on the previous or next day
+  with departures. Choose a date or a leg directly from the menus.
+- Use the slider to jump across the history, or press **Play** to step
+  automatically. At 1× the view advances every two seconds. Playback
+  steps through recorded flights using the estimated airport links.
+- **Day** shows all legs departing that day. **All flights** keeps the
+  map fixed as you step through the history. **Flight** follows the next
+  leg if it falls outside the view. Use **Fit routes** for a closer look.
+
+## Time settings
+
+Use the clock in the header or between the two endpoints to choose **Local**
+or **UTC** and **Device default**, **12-hour** or **24-hour**. The first
+visit uses the browser's local time zone and default clock format. These
+choices are saved in this browser when local storage is available.
+
+The selected time zone applies to flight times, handoff times and the
+departure day menu. A flight crossing midnight belongs to the day it took
+off. Year filters, timeline month boundaries, report days, ownership
+records and CSV exports retain their UTC dates.
+
 ## Dates and interpretation
 
 The study spans **January 1, 2025 through December 22, 2026 UTC**. Of 754 PIAs,

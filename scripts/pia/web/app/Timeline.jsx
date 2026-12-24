@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Minus, Plus, Scan } from 'lucide-react';
 import { DAY, utcDay } from '../model';
-import { airport, date, duration, kind, month, stamp, units } from './format';
+import { airport, date, duration, kind, month, units } from './format';
+import { useTime } from './TimePreferences';
 
 const color = (g, id) => (id === g.real ? '#659bff' : '#3bd5ba');
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -17,6 +18,7 @@ export default function Timeline({
   onReport,
   query,
 }) {
+  const { stamp, flightDate, zoneLabel } = useTime();
   const plot = useRef(null);
   const [zoom, setZoom] = useState(1);
   const [size, setSize] = useState(480);
@@ -172,7 +174,7 @@ export default function Timeline({
                             onClick={() => onReport(l, day)}
                           >
                             <title>
-                              {date(day)} · {units(n, 'flagged report')}
+                              {date(day)} UTC · {units(n, 'flagged report')}
                             </title>
                           </circle>
                         ),
@@ -190,7 +192,7 @@ export default function Timeline({
                           onClick={() => onFlight(f)}
                         >
                           <title>
-                            {stamp(f.takeoff)} UTC · {airport(f.from)} → {airport(f.to)}
+                            {stamp(f.takeoff)} {zoneLabel} · {airport(f.from)} → {airport(f.to)}
                           </title>
                         </rect>
                       ))}
@@ -203,10 +205,20 @@ export default function Timeline({
                     pos = y(id),
                     a = x(r.first.takeoff);
                   return (
-                    <g className="run" key={i} onClick={() => onStep(Math.max(0, i - 1))}>
+                    <g
+                      className="run"
+                      key={i}
+                      onClick={(event) => {
+                        if (!flight) return onStep(Math.max(0, i - 1));
+                        const at =
+                          event.clientX - event.currentTarget.ownerSVGElement.getBoundingClientRect().left;
+                        const distance = (f) => Math.abs(x(f.takeoff) - at);
+                        onFlight(r.flights.reduce((best, f) => (distance(f) < distance(best) ? f : best)));
+                      }}
+                    >
                       <title>
-                        {id} · {units(r.flights.length, 'flight')} · {date(r.first.takeoff)} –{' '}
-                        {date(r.last.landing)}
+                        {id} · {units(r.flights.length, 'flight')} · {flightDate(r.first.takeoff)} –{' '}
+                        {flightDate(r.last.landing)} {zoneLabel}
                       </title>
                       <rect
                         x={a}

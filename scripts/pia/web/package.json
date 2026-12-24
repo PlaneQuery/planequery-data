@@ -6,7 +6,7 @@
     "dev": "next dev -H 0.0.0.0",
     "build": "next build",
     "start": "next start -H 0.0.0.0",
-    "test": "node --test ../../../tests/pia/test_web_model.js"
+    "test": "node --test ../../../tests/pia/test_web_model.js ../../../tests/pia/test_web_time.js"
   },
   "engines": {
     "node": ">=20.9.0"

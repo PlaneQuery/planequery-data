@@ -19,6 +19,7 @@ import { associationMatch, isoDay, makeStudy, normalize, roles, searchGroup } fr
 import { date, month, number, units } from './format';
 import { download } from './download';
 import Detail from './Detail';
+import { TimeButton, TimeProvider } from './TimePreferences';
 import { useLayoutPreference } from './ResizableView';
 
 const filters = {
@@ -149,7 +150,8 @@ function Guide({ study, data }) {
       <h3>Real and privacy addresses</h3>
       <p>
         Groups collect Privacy ICAO Addresses (PIAs) by their predicted real ICAO. A year filter selects PIAs
-        with a departure or flagged report in that year. It keeps the two-year predictions. All dates are UTC.
+        with a departure or flagged report in that year. It keeps the two-year predictions. Study years,
+        report days, ownership dates and CSV exports use UTC.
       </p>
       <p>
         Press <kbd>/</kbd> to search by person, company, operator, registration or ICAO. Results include
@@ -166,6 +168,15 @@ function Guide({ study, data }) {
         Use the arrows or click a connector to compare the flight before an address change with the flight
         after it. Each bar spans consecutive flights with one ICAO. Ticks mark departures. Dots show days with
         only reports.
+      </p>
+      <p>
+        Switch from Handoff to Flight to step through individual flights with the left and right arrows. Hold{' '}
+        <kbd>Shift</kbd> with an arrow to jump to the next or previous day with departures. Play advances one
+        flight at a time. Choose Day on the map to see all legs departing that day.
+      </p>
+      <p>
+        Flight times default to your local time zone and clock format. Use the clock button to change them.
+        The day selector follows your time zone. Preferences are saved in this browser.
       </p>
       <p>
         A handoff is inferred between flights. The exact switch time is unknown. Overlapping matches stay
@@ -291,7 +302,7 @@ function Explorer({ data }) {
     const narrow = matchMedia('(max-width: 820px)');
     const closeDrawer = () => setDrawer(false);
     const key = (e) => {
-      if (dialog.current.open) return;
+      if (document.querySelector('dialog[open]')) return;
       if (e.key === 'Escape') {
         if (drawer || mapOnly) e.preventDefault();
         if (drawer) closeDrawer();
@@ -364,6 +375,7 @@ function Explorer({ data }) {
               <option>2026</option>
             </select>
           </label>
+          <TimeButton />
           <button id="guide-open" aria-label="Data guide" onClick={() => open('guide')}>
             <CircleHelp />
             <span>Data guide</span>
@@ -590,5 +602,9 @@ export default function Page() {
         Loading PIA results…
       </div>
     );
-  return <Explorer data={data} />;
+  return (
+    <TimeProvider>
+      <Explorer data={data} />
+    </TimeProvider>
+  );
 }

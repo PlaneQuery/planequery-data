@@ -13,7 +13,9 @@ import {
   Radio,
 } from 'lucide-react';
 import { associationMatch, isoDay, ownerFocus, ownerOn, roles } from '../model';
-import { airport, date, duration, kind, number, reason, stamp } from './format';
+import { airport, date, duration, kind, number, reason } from './format';
+import { TimeButton, useTime } from './TimePreferences';
+import FlightHistory, { HistorySelect, useFlightHistory } from './FlightHistory';
 import Timeline from './Timeline';
 import Records from './Records';
 import ResizableView from './ResizableView';
@@ -81,7 +83,7 @@ function Summary({ g, at, query, onOwners }) {
                 (reported ? 'Reported owner or operator' : 'FAA register') +
                 ' for ' +
                 date(at) +
-                ' · View ownership history'
+                ' UTC · View ownership history'
               }
             >
               <History size={15} />
@@ -127,19 +129,20 @@ function Summary({ g, at, query, onOwners }) {
   );
 }
 
-function Stepper({ g, step, flight, onStep, onFlight, flights, day, tab }) {
+function Stepper({ g, step, flight, onStep, onFlight, flights, day, tab, history, onTab }) {
+  const { stamp, time } = useTime();
+  const inspect = !!g.total && (
+    <button onClick={() => onTab('flights')}>
+      Flights <ChevronRight />
+    </button>
+  );
   if (day != null)
     return (
       <div className="no-changes">
         <Info />
         {tab === 'reports' ? 'Report day' : 'Registration record'} · {date(day)} UTC
+        {inspect}
       </div>
-    );
-  if (tab === 'flights' && !flight && flights.length)
-    return (
-      <button className="no-changes" onClick={() => onFlight(flights[0])}>
-        <Plane size={17} /> Inspect first flight · {stamp(flights[0].takeoff)} UTC <ChevronRight size={16} />
-      </button>
     );
   const n = g.events.length;
   if (!n && !flight)
@@ -151,19 +154,23 @@ function Stepper({ g, step, flight, onStep, onFlight, flights, day, tab }) {
           : g.conflict
             ? 'Select an address to inspect its flights separately.'
             : 'No address changes between consecutive flights in this period.'}
+        {inspect}
       </div>
     );
   const count = flight ? flights.length : n;
-  const index = flight ? flights.indexOf(flight) : step;
+  const index = flight ? history.index : step;
   const jump = (i) => (flight ? onFlight(flights[i]) : onStep(i));
   const e = g.events[step];
-  function endpoint(id, place, time, label) {
+  function endpoint(id, place, instant, label) {
     return (
       <div className={'endpoint ' + kind(g, id)}>
         <b>{id}</b>
         <span>
-          {label} {airport(place)} · {stamp(time)}
+          {label} {airport(place)} · {stamp(instant)}
         </span>
+        <small>
+          {airport(place)} · {time(instant)}
+        </small>
       </div>
     );
   }
@@ -178,7 +185,19 @@ function Stepper({ g, step, flight, onStep, onFlight, flights, day, tab }) {
           <ChevronLeft />
         </button>
         <div>
-          <span>{flight ? 'Flight' : 'Handoff'}</span>
+          {n ? (
+            <HistorySelect
+              label="Step through"
+              value={flight ? 'flights' : 'handoffs'}
+              text={flight ? 'Flight' : 'Handoff'}
+              onChange={onTab}
+            >
+              <option value="handoffs">Handoffs</option>
+              <option value="flights">Flights</option>
+            </HistorySelect>
+          ) : (
+            <span>Flight</span>
+          )}
           <b>
             {index + 1} <em>of {number(count)}</em>
           </b>
@@ -198,25 +217,32 @@ function Stepper({ g, step, flight, onStep, onFlight, flights, day, tab }) {
         <div className="gap">
           <div />
           {flight ? duration(flight.landing - flight.takeoff) : duration(e.gap) + ' gap'}
+          <TimeButton compact />
         </div>
         {flight
           ? endpoint(flight.id, flight.to, flight.landing, 'Arr.')
           : endpoint(e.departure.id, e.departure.from, e.departure.takeoff, 'Dep.')}
       </div>
+      {flight && (
+        <FlightHistory key={tab} history={history} flights={flights} flight={flight} onFlight={onFlight} />
+      )}
     </>
   );
 }
 
 export default function Detail({ group: g, study, airports, query, mapOnly, toggleMap, browse }) {
+  const initialLane = g.conflict ? (g.pias.find((l) => l.flights.length) ?? g.lanes[0]) : null;
+  const firstFlight = (initialLane ?? g).flights[0] ?? null;
   const [step, setStep] = useState(0);
-  const [flight, setFlight] = useState(null);
+  const [flight, setFlight] = useState(g.events.length ? null : firstFlight);
   const [tab, setTab] = useState(g.events.length ? 'handoffs' : g.total ? 'flights' : 'reports');
-  const [lane, setLane] = useState(g.conflict ? g.pias[0].id : '');
+  const [lane, setLane] = useState(initialLane?.id ?? '');
   const [day, setDay] = useState(null);
   const [expanded, setExpanded] = useState(false);
   const flights = useMemo(() => (lane ? g.flights.filter((f) => f.id === lane) : g.flights), [g, lane]);
+  const history = useFlightHistory(flights, flight);
   const event = g.events[step];
-  const active = day == null && tab !== 'flights' ? event : null;
+  const active = day == null && !flight && tab !== 'flights' ? event : null;
   const selected = useMemo(
     () => (flight ? [flight] : active ? [active.arrival, active.departure] : []),
     [active, flight],
@@ -224,13 +250,27 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
   const at = day ?? flight?.takeoff ?? active?.departure.takeoff ?? flights.at(-1)?.takeoff ?? g.last;
 
   function openTab(name) {
-    setTab(name);
-    if (tab !== name) setDay(null);
-    setExpanded(false);
-    if (name === 'handoffs' || name === 'flights' || name === 'reports') {
+    if (name === 'flights') {
+      if (!flight) {
+        setLane(initialLane?.id ?? '');
+        setFlight(active?.departure ?? firstFlight);
+      }
+    } else if (name === 'handoffs' || name === 'reports') {
+      if (name === 'handoffs' && flight) {
+        // Return to the nearest changeover when leaving flight history.
+        const distance = (e) =>
+          Math.min(
+            Math.abs(e.departure.takeoff - flight.takeoff),
+            Math.abs(e.arrival.takeoff - flight.takeoff),
+          );
+        setStep(g.events.reduce((best, e, i) => (distance(e) < distance(g.events[best]) ? i : best), 0));
+      }
       setFlight(null);
       setLane(g.conflict ? g.pias[0].id : '');
     }
+    setTab(name);
+    if (tab !== name) setDay(null);
+    setExpanded(false);
   }
   function revealRecords(name) {
     openTab(name);
@@ -249,16 +289,17 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
     setLane('');
     setExpanded(expand && !(expanded && step === i));
   }
-  function chooseFlight(f) {
+  function chooseFlight(f, { playback = false } = {}) {
     if (!f) return;
     setFlight(f);
-    setTab('flights');
+    // Keep the current records tab and player mounted during automatic steps.
+    if (!playback) setTab('flights');
     setDay(null);
     if (g.conflict || (lane && f.id !== lane)) setLane(f.id);
   }
   function chooseLane(l) {
     setLane(l.id);
-    setFlight(null);
+    setFlight(l.flights[0] ?? null);
     setDay(null);
     setTab(l.flights.length ? 'flights' : 'reports');
   }
@@ -270,7 +311,7 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
   }
   function changeLane(id) {
     setLane(id);
-    setFlight(null);
+    if (tab === 'flights' && id && flight?.id !== id) setFlight(g.flights.find((f) => f.id === id));
     setDay(null);
   }
   useEffect(() => {
@@ -307,8 +348,9 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
         return;
       if (!['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
       const delta = e.key === 'ArrowRight' ? 1 : -1;
-      if (flight) chooseFlight(flights[flights.indexOf(flight) + delta]);
-      else if (tab === 'flights') chooseFlight(delta > 0 ? flights[0] : flights.at(-1));
+      e.preventDefault();
+      if (flight && e.shiftKey) chooseFlight(history.days[history.dayIndex + delta]?.legs[0]);
+      else if (flight) chooseFlight(flights[history.index + delta]);
       else chooseStep(step + delta);
     }
     document.addEventListener('keydown', key);
@@ -354,6 +396,7 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
             flights={g.conflict || tab === 'flights' ? flights : g.flights}
             real={g.real}
             selected={selected}
+            dayFlights={history.legs}
             onSelect={chooseFlight}
             airports={airports}
           />
@@ -366,6 +409,8 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
             day={day}
             tab={tab}
             flights={flights}
+            history={history}
+            onTab={openTab}
             onStep={chooseStep}
             onFlight={chooseFlight}
           />
@@ -389,7 +434,7 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
         onFilter={changeLane}
       />
       <footer>
-        All times UTC · Flight data from <a href="https://www.adsb.lol/">ADSB.lol</a> under{' '}
+        Report and registry dates in UTC · Flight data from <a href="https://www.adsb.lol/">ADSB.lol</a> under{' '}
         <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a> · Airports from{' '}
         <a href="https://ourairports.com/data/">OurAirports</a>
       </footer>

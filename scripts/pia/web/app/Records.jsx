@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import { flightForOwner, normalize, ownerOn, roles, utcDay } from '../model';
-import { airport, date, duration, kind, number, reason, stamp, units } from './format';
+import { airport, date, duration, kind, number, reason, units } from './format';
+import { useTime } from './TimePreferences';
 
 const pageSize = 40;
 
@@ -239,6 +240,7 @@ function Evidence({ g, onLane }) {
 }
 
 function Handoff({ g, e, index, active, open, onStep }) {
+  const { stamp, zoneLabel } = useTime();
   const { arrival: a, departure: b, gap } = e;
   const place = a.to && a.to === b.from ? a.to : airport(a.to) + ' → ' + airport(b.from);
   return (
@@ -276,7 +278,7 @@ function Handoff({ g, e, index, active, open, onStep }) {
                   {airport(f.from)} <ArrowRight /> {airport(f.to)}
                 </span>
                 <span>
-                  {stamp(f.takeoff)} – {stamp(f.landing)} UTC
+                  {stamp(f.takeoff)} – {stamp(f.landing)} {zoneLabel}
                 </span>
                 <small>{ownerOn(g, f.takeoff)?.name || 'No FAA name'}</small>
               </div>
@@ -289,6 +291,7 @@ function Handoff({ g, e, index, active, open, onStep }) {
 }
 
 function Flight({ g, f, selected, onFlight }) {
+  const { stamp } = useTime();
   return (
     <tr className={selected ? 'selected' : ''} onClick={() => onFlight(f)}>
       <td>
@@ -307,12 +310,6 @@ function Flight({ g, f, selected, onFlight }) {
   );
 }
 
-const columns = {
-  handoffs: ['#', 'ICAO change', 'Last arrival · UTC', 'Next departure · UTC', 'Airport', 'Gap', ''],
-  flights: ['ICAO', 'Type', 'Route', 'Takeoff · UTC', 'Landing · UTC', 'Duration'],
-  reports: ['PIA', 'Day · UTC', 'Flagged reports', 'Flights'],
-};
-
 export default function Records({
   g,
   at,
@@ -330,6 +327,20 @@ export default function Records({
   onLane,
   onFilter,
 }) {
+  const { zoneLabel } = useTime();
+  const columns = {
+    handoffs: [
+      '#',
+      'ICAO change',
+      'Last arrival · ' + zoneLabel,
+      'Next departure · ' + zoneLabel,
+      'Airport',
+      'Gap',
+      '',
+    ],
+    flights: ['ICAO', 'Type', 'Route', 'Takeoff · ' + zoneLabel, 'Landing · ' + zoneLabel, 'Duration'],
+    reports: ['PIA', 'Day · UTC', 'Flagged reports', 'Flights'],
+  };
   const [newest, setNewest] = useState(false);
   const [manual, setManual] = useState(null);
   const viewport = useRef(null);

@@ -296,7 +296,7 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
 }
 @media (max-width: 670px) {
   :root { --header: 96px }
-  header { flex-wrap: wrap; padding: 6px 10px 4px; position: relative }
+  header { flex-wrap: wrap; padding: 6px 10px 38px; position: relative }
   .brand { gap: 5px }
   .brand span { padding-left: 7px; font-size: 13px; margin-left: 3px }
   .period { position: absolute; bottom: 6px; left: 14px; padding: 4px 0; border: none; font-size: 13px }
@@ -529,4 +529,97 @@ body:has(.divider:active) { user-select: none }
   .map-only .comparison { flex: 1 1 230px; gap: 10px }
   .map-only .endpoint span { display: none }
   .map-only .endpoint b { font-size: 14px }
+}
+
+/* Flight time display */
+.actions .time-button { min-height: 36px }
+#time-settings { width: min(400px, 94vw) }
+#time-settings fieldset { display: flex; padding: 0; margin: 22px 0 0; gap: 6px; border: 0; min-width: 0 }
+#time-settings legend { font-weight: 600; padding: 0 0 9px }
+#time-settings label {
+  display: grid; place-items: center; cursor: pointer; position: relative; flex: 1;
+  min-height: 38px; padding: 6px; text-align: center; color: #465976; font-size: 13px;
+  border: 1px solid #d9e1ec; border-radius: 7px; font-weight: 550;
+}
+#time-settings label:has(:checked) { background: var(--pale); color: #1e5ad2; border-color: #83acf8 }
+#time-settings label:has([value=auto]) { flex: 1.45 }
+#time-settings label:hover { border-color: var(--blue) }
+#time-settings label:has(:focus-visible) { outline: 2px solid var(--blue) }
+#time-settings input { cursor: pointer; position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0 }
+#time-settings p { color: var(--muted); font-size: 13px }
+#time-settings .primary { float: right; margin-top: 20px }
+@media (min-width: 671px) and (max-width: 1100px) {
+  .actions .time-button span { display: none }
+  .actions .time-button { width: 34px }
+}
+@media (max-width: 670px) {
+  .actions .time-button { position: absolute; right: 16px; bottom: 2px; gap: 5px; font-size: 12px }
+  .actions .time-button .lucide { width: 15px }
+}
+@media (max-width: 360px) {
+  .actions .time-button span { display: none }
+  .actions .time-button { width: 30px }
+}
+
+/* Step through changes or review daily flight legs. */
+#stepper { flex-wrap: wrap; row-gap: 12px; padding-block: 12px }
+.stepping > div { min-width: 74px }
+.stepping:has(~ .flight-history) > div { min-width: 92px }
+.endpoint small { display: none }
+.no-changes button { color: #a8caff }
+.gap div { margin: 4px 0 7px }
+.gap .time-button { display: flex; margin: 3px auto 0; color: #a8caff; font-size: 11px; gap: 4px }
+.gap .time-button .lucide, .history-select .lucide { width: 13px; height: 13px }
+.history-select {
+  display: inline-flex; position: relative; gap: 4px; align-items: center; justify-content: center;
+  color: #cae0ff; font-size: 12px; font-weight: 550; white-space: nowrap; border-radius: 5px;
+}
+.history-select select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100% }
+.history-select:focus-within { outline: 2px solid #83acf8; outline-offset: 3px }
+.history-select:hover, .gap .time-button:hover { color: white }
+.flight-history, .day-navigation, .playback { display: flex; align-items: center; gap: 10px }
+.flight-history { width: 100%; flex-wrap: wrap; gap: 10px 20px; border-top: 1px solid #3b4d65; padding-top: 11px }
+.flight-history .history-select { min-height: 30px }
+.flight-history > .history-select { min-width: 80px }
+.day-navigation .history-select { min-width: 104px; color: #f1f6ff }
+.flight-history button {
+  width: 30px; height: 30px; background: #ffffff06; color: #e1eafa;
+  border: 1px solid #50627b; border-radius: 6px;
+}
+.flight-history button:not(:disabled):hover { color: white; background: #364c67 }
+.flight-history button .lucide { height: 16px; width: 16px }
+.playback { flex: 1 1 160px; gap: 14px }
+.playback .play { border-radius: 50%; background: #326bd3; border: none; color: white }
+.playback .play:hover:not(:disabled) { background: var(--blue) }
+.playback .play .lucide { width: 14px; height: 14px; fill: currentColor }
+.playback input { accent-color: #76a9ff; flex: 1; min-width: 60px; cursor: pointer; margin: 0; height: 26px }
+.playback .history-select { min-width: 43px }
+@container panels (width < 830px) {
+  #stepper { justify-content: center; column-gap: 14px; padding-inline: 14px }
+  .stepping { gap: 8px; border: 0; padding: 0 }
+  .comparison { flex-basis: 480px; gap: 9px }
+  .endpoint span { font-size: 11.5px }
+}
+@container panels (width < 710px) {
+  .stepping { width: 100%; justify-content: space-between }
+  .stepping b { display: inline; margin-left: 8px; font-size: 14px }
+  .comparison { flex-basis: 100% }
+}
+@container panels (width < 540px) {
+  .flight-history { justify-content: space-between; gap: 7px; padding-top: 8px }
+  .day-navigation { gap: 3px }
+  .flight-history > .history-select { min-width: 0 }
+  .playback { flex-basis: 100% }
+  .endpoint span { white-space: normal; font-size: 11px; text-wrap: balance }
+}
+@container (width < 395px) {
+  .route-map .rm-mode button { font-size: 11px; padding: 0 7px }
+}
+@media (max-width: 405px) {
+  .map-only .route-map .rm-mode { left: 12px; top: 54px }
+}
+@media (max-height: 480px) {
+  .map-only .flight-history { padding-top: 5px; gap: 6px }
+  .map-only .gap div { display: none }
+  .map-only .endpoint small { display: block; font-size: 10px; color: #c4d1e3 }
 }

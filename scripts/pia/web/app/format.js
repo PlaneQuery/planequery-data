@@ -5,7 +5,6 @@ const fmt = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC',
 });
 export const date = (t) => fmt.format(typeof t === 'string' ? Date.parse(t) : t);
-export const stamp = (t) => date(t) + ' · ' + new Date(t).toISOString().slice(11, 16);
 export const number = (n) => n.toLocaleString('en-US');
 export const units = (n, unit) => number(n) + ' ' + unit + (n === 1 ? '' : 's');
 export const reason = (p) => p.reason.replaceAll('_', ' ');
