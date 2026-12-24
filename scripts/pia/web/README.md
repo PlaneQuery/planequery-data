@@ -15,9 +15,14 @@ npm run build
 npm start
 ```
 
-Open [127.0.0.1:3000](http://127.0.0.1:3000). For development, run
-`npm run dev` after installation. Both servers bind to loopback. To choose
-a port, use `npm start -- --port 3200`.
+Open [jonah-ubuntu-server:3000](http://jonah-ubuntu-server:3000) from another
+device on the network. If the hostname does not resolve, use the server's
+LAN IPv4 address with port 3000. [localhost:3000](http://localhost:3000)
+also works on the server.
+
+Both `npm start` and `npm run dev` listen on all IPv4 interfaces by default.
+Use `npm start -- --hostname 127.0.0.1` for local-only access or
+`npm start -- --port 3200` to change the port.
 
 The browser reads the entire study from `GET /api/study` once on page load.
 Searches, filters and CSV exports run in the browser. Anyone who can reach
