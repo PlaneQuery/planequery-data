@@ -1,12 +1,14 @@
 'use client';
 
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronDown,
   CircleHelp,
   Download,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   SlidersHorizontal,
   ArrowUpDown,
@@ -17,6 +19,7 @@ import { isoDay, makeStudy, normalize, searchGroup } from '../model';
 import { date, month, number, units } from './format';
 import { download } from './download';
 import Detail from './Detail';
+import { useLayoutPreference } from './ResizableView';
 
 const filters = {
   all: ['All results', () => true],
@@ -137,6 +140,12 @@ function Guide({ study, data }) {
         selected period. Each row shows monthly activity and one recorded name when available. Open Owners to
         see dates and sources.
       </p>
+      <h3>Arrange the view</h3>
+      <p>
+        Hide the sidebar from the top left, or press <kbd>/</kbd> to reopen search. Drag the map’s left or
+        bottom handle to resize it. You can also focus a handle and use the arrow keys. Double-click it or
+        press <kbd>Enter</kbd> to reset. Map only fills the window until you press <kbd>Esc</kbd> or exit.
+      </p>
       <h3>Following the handoffs</h3>
       <p>
         Use the arrows or click a connector to compare the flight before an address change with the flight
@@ -186,6 +195,10 @@ function Explorer({ data }) {
   const [sort, setSort] = useState('id');
   const [selection, setSelection] = useState('A87DAB');
   const [drawer, setDrawer] = useState(false);
+  const [collapsed, setCollapsed] = useLayoutPreference('sidebarHidden', 0);
+  const [mapOnly, setMapOnly] = useState(false);
+  const savedScroll = useRef(0);
+  const sidebarLabel = collapsed ? 'Show sidebar' : 'Hide sidebar';
   const [extras, setExtras] = useState(false);
   const [modal, setModal] = useState('');
   const search = useRef(null),
@@ -235,17 +248,32 @@ function Explorer({ data }) {
       const previous = el.previousElementSibling?.previousElementSibling;
       box.scrollTop = previous && box.clientHeight >= 3 * el.offsetHeight ? previous.offsetTop : el.offsetTop;
     }
-  }, [g, drawer, visible]);
+  }, [g, drawer, visible, collapsed, mapOnly]);
   useEffect(() => {
     main.current.scrollTop = 0;
+    savedScroll.current = 0;
   }, [g]);
+  const toggleMap = useCallback(() => {
+    if (!mapOnly) savedScroll.current = main.current.scrollTop;
+    setMapOnly(!mapOnly);
+    requestAnimationFrame(() => {
+      if (main.current) main.current.scrollTop = mapOnly ? savedScroll.current : 0;
+    });
+  }, [mapOnly]);
   useEffect(() => {
+    const narrow = matchMedia('(max-width: 820px)');
+    const closeDrawer = () => setDrawer(false);
     const key = (e) => {
       if (dialog.current.open) return;
-      if (e.key === 'Escape') setDrawer(false);
+      if (e.key === 'Escape') {
+        if (drawer || mapOnly) e.preventDefault();
+        if (drawer) closeDrawer();
+        else if (mapOnly) toggleMap();
+      }
       if (e.key === '/' && !e.target.matches('input,select')) {
         e.preventDefault();
-        if (matchMedia('(max-width: 820px)').matches) setDrawer(true);
+        if (narrow.matches || mapOnly) setDrawer(true);
+        else setCollapsed(0);
         requestAnimationFrame(() => {
           search.current?.focus();
           search.current?.select();
@@ -253,17 +281,37 @@ function Explorer({ data }) {
       }
     };
     document.addEventListener('keydown', key);
-    return () => document.removeEventListener('keydown', key);
-  }, []);
+    narrow.addEventListener('change', closeDrawer);
+    return () => {
+      document.removeEventListener('keydown', key);
+      narrow.removeEventListener('change', closeDrawer);
+    };
+  }, [drawer, mapOnly, setCollapsed, toggleMap]);
   function open(name) {
     setModal(name);
     dialog.current.showModal();
   }
   return (
     <>
-      <header>
-        <button className="icon-btn mobile" aria-label="Browse aircraft" onClick={() => setDrawer(true)}>
+      <header hidden={mapOnly}>
+        <button
+          className="icon-btn mobile"
+          aria-label="Browse aircraft"
+          aria-controls="sidebar"
+          aria-expanded={drawer}
+          onClick={() => setDrawer(true)}
+        >
           <Menu />
+        </button>
+        <button
+          className="icon-btn sidebar-toggle"
+          aria-label={sidebarLabel}
+          title={sidebarLabel}
+          aria-controls="sidebar"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed(collapsed ? 0 : 1)}
+        >
+          {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </button>
         <div className="brand">
           <svg viewBox="0 0 42 40" width="42" height="40" fill="currentColor" aria-hidden="true">
@@ -305,9 +353,16 @@ function Explorer({ data }) {
           </button>
         </div>
       </header>
-      <div className={'layout' + (drawer ? ' browsing' : '')}>
+      <div
+        className={
+          'layout' +
+          (drawer ? ' browsing' : '') +
+          (collapsed ? ' collapsed' : '') +
+          (mapOnly ? ' map-only' : '')
+        }
+      >
         {drawer && <div id="shade" onClick={() => setDrawer(false)} />}
-        <aside aria-label="Browse PIA results">
+        <aside id="sidebar" aria-label="Browse PIA results">
           <div className="sidebar-top">
             <div className="heading">
               <h2>PIA results</h2>
@@ -419,9 +474,18 @@ function Explorer({ data }) {
             )}
           </div>
         </aside>
-        <main ref={main}>
+        <main ref={main} inert={drawer}>
           {g ? (
-            <Detail key={g.id + '-' + year} group={g} study={study} airports={data.airports} query={query} />
+            <Detail
+              key={g.id + '-' + year}
+              group={g}
+              study={study}
+              airports={data.airports}
+              query={query}
+              mapOnly={mapOnly}
+              toggleMap={toggleMap}
+              browse={() => setDrawer(true)}
+            />
           ) : (
             <div id="no-match">
               <Search />
@@ -430,6 +494,7 @@ function Explorer({ data }) {
               <button className="primary" onClick={reset}>
                 Clear filters
               </button>
+              {mapOnly && <button onClick={toggleMap}>Exit map only</button>}
             </div>
           )}
         </main>

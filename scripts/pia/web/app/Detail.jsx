@@ -15,6 +15,7 @@ import { isoDay, ownerFocus, ownerOn } from '../model';
 import { airport, date, duration, kind, number, reason, stamp } from './format';
 import Timeline from './Timeline';
 import Records from './Records';
+import ResizableView from './ResizableView';
 
 const RouteMap = dynamic(() => import('./RouteMap'), {
   ssr: false,
@@ -187,7 +188,7 @@ function Stepper({ g, step, flight, onStep, onFlight, flights, day, tab }) {
   );
 }
 
-export default function Detail({ group: g, study, airports, query }) {
+export default function Detail({ group: g, study, airports, query, mapOnly, toggleMap, browse }) {
   const [step, setStep] = useState(0);
   const [flight, setFlight] = useState(null);
   const [tab, setTab] = useState(g.events.length ? 'handoffs' : g.total ? 'flights' : 'reports');
@@ -279,7 +280,7 @@ export default function Detail({ group: g, study, airports, query }) {
     function key(e) {
       if (
         document.querySelector('dialog[open],.browsing') ||
-        e.target.closest('input,select,.route-map') ||
+        e.target.closest('input,select,.route-map,[role="separator"]') ||
         e.altKey ||
         e.metaKey ||
         e.ctrlKey
@@ -311,28 +312,33 @@ export default function Detail({ group: g, study, airports, query }) {
         </div>
       )}
       <section className="timeline">
-        <div className="visuals">
-          <Timeline
-            group={g}
-            study={study}
-            step={active ? step : -1}
-            flight={flight}
-            query={query}
-            onStep={chooseStep}
-            onFlight={chooseFlight}
-            onLane={chooseLane}
-            onReport={report}
-          />
-          <div className="map-pane">
-            <RouteMap
-              flights={g.conflict || tab === 'flights' ? flights : g.flights}
-              real={g.real}
-              selected={selected}
-              onSelect={chooseFlight}
-              airports={airports}
+        <ResizableView
+          aircraft={g.id}
+          mapOnly={mapOnly}
+          toggleMap={toggleMap}
+          browse={browse}
+          timeline={
+            <Timeline
+              group={g}
+              study={study}
+              step={active ? step : -1}
+              flight={flight}
+              query={query}
+              onStep={chooseStep}
+              onFlight={chooseFlight}
+              onLane={chooseLane}
+              onReport={report}
             />
-          </div>
-        </div>
+          }
+        >
+          <RouteMap
+            flights={g.conflict || tab === 'flights' ? flights : g.flights}
+            real={g.real}
+            selected={selected}
+            onSelect={chooseFlight}
+            airports={airports}
+          />
+        </ResizableView>
         <div id="stepper">
           <Stepper
             g={g}

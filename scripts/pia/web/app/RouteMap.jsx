@@ -133,9 +133,13 @@ function makeScene(flights, airports, real, selected, overview) {
 
 function fit(map, bounds) {
   if (bounds.isValid()) {
+    // In map-only mode the handoff controls float over the lower edge of the map.
+    const overlay = map.getContainer().closest('.map-only')?.querySelector('#stepper');
+    const top = overlay && map.getSize().x <= 370 ? 110 : 75;
+    const bottom = overlay ? overlay.offsetHeight + 58 : 52;
     map.fitBounds(bounds, {
-      paddingTopLeft: [42, 75],
-      paddingBottomRight: [64, 52],
+      paddingTopLeft: [42, top],
+      paddingBottomRight: [64, Math.min(bottom, map.getSize().y / 2)],
       maxZoom: 9,
       animate: false,
     });
@@ -210,7 +214,15 @@ function drawLabels(map, layer, scene, cities) {
   layer.clearLayers();
   const { x: width, y: height } = map.getSize();
   // Reserve space for controls and for labels already placed at this zoom.
-  const occupied = [L.bounds([0, 0], [190, 52]), L.bounds([width - 53, 0], [width, 130])];
+  const canvas = map.getContainer();
+  const { left, top } = canvas.getBoundingClientRect();
+  const controls = canvas
+    .closest('.timeline')
+    .querySelectorAll('.rm-mode, .rm-tools, .map-toggle, .map-aircraft, #stepper');
+  const occupied = Array.from(controls, (el) => {
+    const box = el.getBoundingClientRect();
+    return L.bounds([box.left - left - 4, box.top - top - 4], [box.right - left + 4, box.bottom - top + 4]);
+  });
   function label(position, text, city) {
     const point = map.latLngToContainerPoint(position);
     const w = city ? text.length * 6 + 14 : text.length * 7.5 + 14;
@@ -309,13 +321,17 @@ export default function RouteMap({ flights, real, selected = [], onSelect, airpo
     mapRef.current = map;
     L.control.attribution({ prefix: false }).addTo(map);
     addBasemap(map);
+    let pendingFit;
     const resize = new ResizeObserver(() => {
-      map.invalidateSize();
-      refit(map);
+      map.invalidateSize({ debounceMoveend: true });
+      // Avoid fetching tiles for every intermediate zoom level while dragging.
+      clearTimeout(pendingFit);
+      pendingFit = setTimeout(() => refit(map), 80);
     });
     resize.observe(container.current);
     return () => {
       resize.disconnect();
+      clearTimeout(pendingFit);
       map.remove();
       mapRef.current = null;
     };

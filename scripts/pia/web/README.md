@@ -36,6 +36,20 @@ outlines and airport labels also work without tiles. To disable external
 tile requests, run `NEXT_PUBLIC_MAP_TILES=off npm run build` before starting
 the server, or `NEXT_PUBLIC_MAP_TILES=off npm run dev` for development.
 
+## Arrange the view
+
+- Use the top-left button to hide or show the results sidebar. Press `/`
+  to reopen search from any layout.
+- Drag the map’s left edge to adjust the timeline split. Drag the handle on
+  its bottom edge to change the height. Narrow windows stack the panels and
+  keep the height control. Focus a handle and use arrow keys for smaller
+  adjustments. Double-click the handle or press Enter to reset it.
+- **Map only** fills the window. Use the aircraft button to open search
+  and the arrows to step through flights or handoffs. Press Escape or
+  **Exit map only** to return to the previous layout.
+
+This browser remembers the panel sizes and collapsed sidebar across visits.
+
 ## Follow a handoff
 
 - Press `/` to search for a real or privacy ICAO, registration, registered

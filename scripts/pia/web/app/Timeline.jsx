@@ -20,6 +20,7 @@ export default function Timeline({
   const plot = useRef(null);
   const [zoom, setZoom] = useState(1);
   const [size, setSize] = useState(480);
+  const [plotHeight, setPlotHeight] = useState(0);
   const left = size < 450 ? 82 : 100;
   const width = Math.max(175, size - left) * zoom;
   const h = Math.max(44, Math.min(88, 220 / g.lanes.length));
@@ -47,7 +48,11 @@ export default function Timeline({
   const focusY = flight ? y(flight.id) : active?.cy;
 
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(() => setSize(plot.current.clientWidth));
+    const observer = new ResizeObserver(() => {
+      if (!plot.current?.clientWidth) return;
+      setSize(plot.current.clientWidth);
+      setPlotHeight(plot.current.clientHeight);
+    });
     observer.observe(plot.current);
     return () => observer.disconnect();
   }, []);
@@ -58,7 +63,7 @@ export default function Timeline({
       el.scrollLeft = focusX - w / 2;
     if (focusY != null && (focusY - el.scrollTop < 54 || focusY - el.scrollTop > el.clientHeight - 24))
       el.scrollTop = focusY - el.clientHeight / 2;
-  }, [focusX, focusY, left]);
+  }, [focusX, focusY, left, plotHeight]);
 
   return (
     <section className="time-pane" aria-label="ICAO timeline">
