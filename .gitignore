@@ -231,3 +231,4 @@ logs/
 outputs/
 reports/
 *.ipynb
+.vercel
