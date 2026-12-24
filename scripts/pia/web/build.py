@@ -243,6 +243,7 @@ def write_snapshot(data: dict, output: Path):
 
 
 def main():
+    from scripts.pia.web.associations import attach
     from scripts.pia.web.owners import flight_owners, owner_history
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -279,6 +280,7 @@ def main():
     )
     prepared = args.root / "2026/study/flight/prepared"
     data["reported"] = flight_owners(addresses, prepared, first, last, adsb=args.adsb)
+    attach(data)
     write_snapshot(data, args.output)
     print(
         f"Wrote {len(data['pias'])} PIAs and {len(data['airports'])} airports to {args.output}"

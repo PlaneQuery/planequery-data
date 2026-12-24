@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react';
-import { isoDay, makeStudy, normalize, searchGroup } from '../model';
+import { associationMatch, isoDay, makeStudy, normalize, roles, searchGroup } from '../model';
 import { date, month, number, units } from './format';
 import { download } from './download';
 import Detail from './Detail';
@@ -22,6 +22,11 @@ const filters = {
   all: ['All results', () => true],
   changes: ['With handoffs', (g) => g.events.length],
   multi: ['Multiple PIAs', (g) => g.pias.length > 1],
+  linked: ['With associations', (g) => g.owners.associations.length],
+  operators: [
+    'With operators',
+    (g) => g.owners.associations.some((a) => ['operator', 'charter'].includes(a.role)),
+  ],
   owners: ['Multiple owner names', (g) => g.owners.names.size > 1],
   registrants: [
     'Multiple FAA names',
@@ -73,10 +78,15 @@ const Spark = memo(function Spark({ g, study }) {
 function Result({ g, study, selected, query, onSelect }) {
   const match = query && !g.id.includes(query) && g.pias.find((l) => l.id.includes(query));
   const records = [...g.owners.records, ...g.owners.reports];
+  const ownerHit = query && records.find((r) => normalize(r.name).includes(query));
+  const link =
+    associationMatch(g, query) ||
+    g.owners.associations.find((a) => !ownerHit || a.issued === ownerHit.issued);
   const record =
-    (query && records.find((r) => normalize(r.name).includes(query))) ||
-    g.owners.records.findLast((r) => r.name) ||
-    g.owners.reports.at(-1);
+    ownerHit ||
+    (link
+      ? g.owners.records.findLast((r) => r.name && r.issued === link.issued)
+      : g.owners.records.findLast((r) => r.name) || g.owners.reports.at(-1));
   const qualifier = !record
     ? ''
     : record.source !== 'FAA'
@@ -109,7 +119,13 @@ function Result({ g, study, selected, query, onSelect }) {
             }
           >
             {qualifier}
-            {record?.name || 'No owner listed'}
+            {record?.name || (link ? 'No FAA name listed' : 'No owner listed')}
+          </span>
+        )}
+        {link && (
+          <span className="linked-label" title={roles[link.role] + ' · ' + link.name}>
+            {link.role === 'charter' ? 'Charter' : link.role === 'operator' ? 'Operator' : 'Linked'} ·{' '}
+            {link.name}
           </span>
         )}
         <span>{brief}</span>
@@ -133,9 +149,8 @@ function Guide({ study, data }) {
         with a departure or flagged report in that year. It keeps the two-year predictions. All dates are UTC.
       </p>
       <p>
-        Press <kbd>/</kbd> to search by owner, registration or ICAO. Results include historical names in the
-        selected period. Each row shows monthly activity and one recorded name when available. Open Owners to
-        see dates and sources.
+        Press <kbd>/</kbd> to search by person, company, operator, registration or ICAO. Results include
+        historical names in the selected period. Open Owners to see dates and sources.
       </p>
       <h3>Following the handoffs</h3>
       <p>
@@ -157,6 +172,13 @@ function Guide({ study, data }) {
         FAA registration records can list trustees or leasing companies. Flight owner fields can identify an
         operator. An address match does not establish beneficial ownership or who was aboard. A name change
         can reflect a correction or a different aircraft.
+      </p>
+      <h3>People and organizations</h3>
+      <p>
+        {study.groups.filter((g) => g.owners.associations.length).length} aircraft have external associations
+        in this period. Search for a person or company, then open Owners for the original sources. These links
+        follow the aircraft registration and certificate. They do not identify passengers or establish who
+        operated a particular flight. FAA Part 135 lists show charter authorization on the list date.
       </p>
       <h3>Sources and coverage</h3>
       <p>
@@ -215,6 +237,11 @@ function Explorer({ data }) {
       'owners',
       'Owner records',
       visible.reduce((n, g) => n + g.owners.reports.length + g.owners.records.length, 0),
+    ],
+    [
+      'associations',
+      'Associations and sources',
+      visible.reduce((n, g) => n + g.owners.associations.reduce((m, a) => m + a.sources.length, 0), 0),
     ],
     ['flights', 'Flights for ' + g?.id, g?.total],
   ];
@@ -335,8 +362,8 @@ function Explorer({ data }) {
                 ref={search}
                 value={q}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search owner, tail or ICAO"
-                aria-label="Search owner, tail or ICAO"
+                placeholder="Name, company, tail or ICAO"
+                aria-label="Search owner, person, company, operator, tail or ICAO"
                 spellCheck={false}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && g) {
@@ -426,7 +453,7 @@ function Explorer({ data }) {
             <div id="no-match">
               <Search />
               <h2>No results found</h2>
-              <p>Try another owner, registration or ICAO.</p>
+              <p>Try another name, registration or ICAO.</p>
               <button className="primary" onClick={reset}>
                 Clear filters
               </button>

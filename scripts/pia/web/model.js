@@ -10,6 +10,39 @@ const normalize = (s) =>
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
 
+const roles = {
+  person: 'Associated person',
+  organization: 'Associated organization',
+  operator: 'Reported operator',
+  charter: 'Authorized charter operator',
+};
+
+// A source identifies an aircraft on a particular certificate, never a flight.
+// Only a dated Part 135 list is restricted to its actual observation day.
+function associationsFor(links, records) {
+  const result = [];
+  for (const link of links) {
+    const listings = records.filter(
+      (r) => link.issued && r.issued === link.issued && r.status === 'Valid Registration',
+    );
+    if (!listings.length) continue;
+    const sources = link.sources.filter(
+      (s) => link.role !== 'charter' || listings.some((r) => r.first <= s.asOf && s.asOf <= r.last),
+    );
+    if (!sources.length) continue;
+    const registrants = [...new Set(listings.map((r) => r.name).filter(Boolean))];
+    result.push({ ...link, sources, registration: listings[0].registration, registrants });
+  }
+  const priority = Object.keys(roles);
+  return result.sort(
+    (a, b) => b.issued.localeCompare(a.issued) || priority.indexOf(a.role) - priority.indexOf(b.role),
+  );
+}
+
+function associationMatch(g, query) {
+  return query && g.owners.associations.find((r) => normalize(r.name).includes(query));
+}
+
 function ownerPeriods(data, id, start, end) {
   const registry = data.registry?.[id] || [];
   const records = [];
@@ -37,7 +70,8 @@ function ownerPeriods(data, id, start, end) {
     if (dates.length) reports.push({ ...r, dates, first: dates[0], last: dates.at(-1), days: dates.length });
   }
   const names = new Set([...records, ...reports].map((r) => normalize(r.name)).filter(Boolean));
-  return { records, reports, names };
+  const associations = associationsFor((id && data.associations?.[id]) || [], records);
+  return { records, reports, names, associations };
 }
 
 function ownerOn(group, ms) {
@@ -64,7 +98,16 @@ function ownerFocus(g, query) {
     const flight = flightForOwner(g, record);
     if (flight) return { step: 0, flight, day: null };
   }
-  return records.length ? { step: 0, flight: null, day: Date.parse(records[0].first) } : null;
+  if (records.length) return { step: 0, flight: null, day: Date.parse(records[0].first) };
+
+  // An association-only search may focus its certificate, never a particular flight.
+  const link = associationMatch(g, query);
+  if (!link) return null;
+  const certificate = g.owners.records.find(
+    (r) => r.issued === link.issued && r.status === 'Valid Registration',
+  );
+  const day = link.role === 'charter' ? link.sources[0].asOf : certificate.first;
+  return { step: 0, flight: null, day: Date.parse(day) };
 }
 
 function searchGroup(g, q) {
@@ -73,6 +116,7 @@ function searchGroup(g, q) {
     g.lanes.some((l) => l.id.includes(q)) ||
     g.dated.some((r) => r.real.includes(q)) ||
     [...g.owners.names].some((name) => name.includes(q)) ||
+    !!associationMatch(g, q) ||
     g.owners.records.some((r) => normalize(r.registration).includes(q))
   );
 }
@@ -163,6 +207,8 @@ module.exports = {
   utcDay,
   DAY,
   normalize,
+  roles,
+  associationMatch,
   searchGroup,
   ownerOn,
   ownerFocus,

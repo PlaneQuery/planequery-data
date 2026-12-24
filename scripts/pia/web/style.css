@@ -354,8 +354,9 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
 .result-text { flex: 1 }
 .result-first { display: flex; align-items: center; gap: 2px }
 .result-first small { font: 500 12px var(--mono) }
-.result-text .owner-label, .owner-link strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.result-text .owner-label, .result-text .linked-label, .owner-link strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .result-text > span.owner-label { font-size: 12px; color: #334865; font-weight: 550; text-transform: none }
+.result-text > span.linked-label { font-size: 12px; font-weight: 550; color: #116764 }
 .result-text > span:last-child { font-weight: 400; font-size: 12px }
 .tail { color: var(--muted); font: 500 17px var(--mono); margin: 0 9px 0 1px }
 .owner-link { color: var(--muted); margin-top: 6px; font-size: 12.5px; max-width: 100% }
@@ -363,11 +364,23 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
 .owner-link span { white-space: nowrap; flex-shrink: 0 }
 .owner-link:hover strong { color: var(--blue) }
 .owner-link svg.lucide { height: 14px; width: 14px }
+.association-link { display: flex; font-size: 12px }
+.association-link, .association-link strong { color: #116764 }
+.association-link:hover { text-decoration: underline }
+.association { display: grid; grid-template-columns: 1fr 1.2fr 1.15fr; gap: 18px; padding: 14px 10px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere }
+.association strong { font-size: 14px }
+.association small { display: block; font-size: 11.5px; color: var(--muted) }
+.association a { font-weight: 550 }
+.association a svg.lucide { display: inline; vertical-align: -2px; width: 13px; height: 13px }
+.association > div > div + div { margin-top: 6px }
+@media (max-width: 1020px) {
+  .association { grid-template-columns: 1fr; gap: 8px }
+}
 .unresolved-label { display:block; color: var(--muted); margin-top: 5px }
 .owners .name { max-width: 290px; min-width: 150px; white-space: normal; padding-block: 12px; font-size: 12.5px; line-height: 1.6; font-weight: 600 }
 .owners .name button { white-space: normal; text-align: left; color: var(--blue); font-weight: 600 }
 .owners .name button svg { width: 14px }
-.owners tr.search-hit { background: #fff7d9 }
+.owners .search-hit { background: #fff7d9 }
 .owners .note p { line-height: 1.55; font-size: 13px }
 .owners .note.sources, .owners p.note { padding-top: 16px; font-size: 12px; color: var(--muted) }
 .owners summary { cursor: pointer; color: var(--blue) }
