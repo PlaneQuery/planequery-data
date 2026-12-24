@@ -20,7 +20,7 @@ import { date, month, number, units } from './format';
 import { download } from './download';
 import Detail from './Detail';
 import { TimeButton, TimeProvider } from './TimePreferences';
-import { useLayoutPreference } from './ResizableView';
+import { ResizableSidebar, useLayoutPreference } from './ResizableView';
 import SiteNav from './SiteNav';
 
 const filters = {
@@ -160,9 +160,10 @@ function Guide({ study, data }) {
       </p>
       <h3>Arrange the view</h3>
       <p>
-        Hide the sidebar from the top left, or press <kbd>/</kbd> to reopen search. Drag the map’s left or
-        bottom handle to resize it. You can also focus a handle and use the arrow keys. Double-click it or
-        press <kbd>Enter</kbd> to reset. Map only fills the window until you press <kbd>Esc</kbd> or exit.
+        On desktop, drag the sidebar’s right edge to resize it or pull it left to collapse. Use the top-left
+        button or <kbd>/</kbd> to reopen it. Drag the map’s left or bottom handle to resize the map. You can
+        also focus a handle and use the arrow keys. Double-click it or press{' '}
+        <kbd>Enter</kbd> to reset. Map only fills the window until you press <kbd>Esc</kbd> or exit.
       </p>
       <h3>Following the handoffs</h3>
       <p>
@@ -397,7 +398,7 @@ function Explorer({ data }) {
         }
       >
         {drawer && <div id="shade" onClick={() => setDrawer(false)} />}
-        <aside id="sidebar" aria-label="Browse PIA results">
+        <ResizableSidebar collapsed={collapsed} setCollapsed={setCollapsed} mapOnly={mapOnly}>
           <div className="sidebar-top">
             <div className="heading">
               <h2>PIA results</h2>
@@ -508,7 +509,7 @@ function Explorer({ data }) {
               </button>
             )}
           </div>
-        </aside>
+        </ResizableSidebar>
         <main ref={main} inert={drawer}>
           {g ? (
             <Detail

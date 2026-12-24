@@ -42,12 +42,14 @@ the server, or `NEXT_PUBLIC_MAP_TILES=off npm run dev` for development.
 
 ## Arrange the view
 
-- Use the top-left button to hide or show the results sidebar. Press `/`
-  to reopen search from any layout.
-- Drag the map’s left edge to adjust the timeline split. Drag the handle on
-  its bottom edge to change the height. Narrow windows stack the panels and
-  keep the height control. Focus a handle and use arrow keys for smaller
+- On desktop, drag the right edge of the results sidebar to resize it.
+  Pull it toward the left edge to collapse it. The top-left button or `/`
+  restores your previous width. You can also drag the left edge back out.
+- Drag the map’s left edge to adjust the timeline split or its bottom handle
+  to change the height. Focus a handle and use arrow keys for smaller
   adjustments. Double-click the handle or press Enter to reset it.
+- On narrow screens, the results open in a drawer. Resize handles are hidden
+  and **Map only** is still available.
 - **Map only** fills the window. Use the aircraft button to open search
   and the arrows to step through flights or handoffs. Press Escape or
   **Exit map only** to return to the previous layout.

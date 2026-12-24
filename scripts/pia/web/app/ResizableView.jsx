@@ -23,7 +23,17 @@ export function useLayoutPreference(key, fallback) {
 
 const clamp = (x, min, max) => Math.max(min, Math.min(x, max));
 
-function Divider({ label, vertical, min, max, value, onChange, onReset }) {
+function useViewportWidth() {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  return width;
+}
+
+function Divider({ label, vertical, min, max, value, onChange, onReset, onPreview, controls, hint }) {
   const drag = useRef(null);
   const coordinate = (e) => (vertical ? e.clientX : e.clientY);
   const adjust = (n) => onChange(clamp(n, min, max));
@@ -35,7 +45,18 @@ function Divider({ label, vertical, min, max, value, onChange, onReset }) {
   }
   function move(e) {
     const d = drag.current;
-    if (d?.id === e.pointerId) adjust(d.value + coordinate(e) - d.origin);
+    if (d?.id !== e.pointerId) return;
+    const next = clamp(d.value + coordinate(e) - d.origin, min, max);
+    if (onPreview) onPreview(next);
+    else onChange(next);
+  }
+  function finish(e) {
+    const d = drag.current;
+    if (d?.id !== e.pointerId) return;
+    drag.current = null;
+    if (!onPreview) return;
+    onPreview(null);
+    if (e.type === 'pointerup' && coordinate(e) !== d.origin) adjust(d.value + coordinate(e) - d.origin);
   }
   function key(e) {
     const delta = e.shiftKey ? 60 : 16;
@@ -53,21 +74,75 @@ function Divider({ label, vertical, min, max, value, onChange, onReset }) {
       className="divider"
       role="separator"
       tabIndex={0}
-      title={label + ' · Drag or use the arrow keys · Double-click to reset'}
+      title={(hint || label) + ' · Drag or use the arrow keys · Double-click to reset'}
       aria-label={label}
+      aria-controls={controls}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={Math.round(value)}
-      aria-valuetext={Math.round(value) + ' pixels'}
+      aria-valuetext={value === 0 ? 'Collapsed' : Math.round(value) + ' pixels'}
       onPointerDown={start}
       onPointerMove={move}
-      onLostPointerCapture={() => {
-        drag.current = null;
-      }}
+      onPointerUp={finish}
+      onPointerCancel={finish}
+      onLostPointerCapture={finish}
       onDoubleClick={onReset}
       onKeyDown={key}
     />
+  );
+}
+
+const minSidebar = 240;
+
+export function ResizableSidebar({ children, collapsed, setCollapsed, mapOnly }) {
+  const viewport = useViewportWidth();
+  const desktop = viewport > 820 && !mapOnly;
+  const [saved, setSaved] = useLayoutPreference('sidebarWidth', 0);
+  const [preview, setPreview] = useState(null);
+  const auto = viewport <= 1100 ? 266 : clamp(Math.round(viewport * 0.24), 296, 365);
+  // Leave enough room for the stacked timeline and map on small desktops.
+  const max = Math.max(minSidebar, Math.min(viewport - 540, Math.floor(viewport * 0.48), 720));
+  const expanded = clamp(saved || auto, minSidebar, max);
+  useEffect(() => {
+    if (!desktop) setPreview(null);
+  }, [desktop]);
+
+  // Preview the snap without overwriting the width from before the drag.
+  // Keep the handle mounted so the user can reverse direction before releasing.
+  function snap(px) {
+    if (px < (collapsed ? 12 : 160)) return 0;
+    return clamp(Math.round(px), minSidebar, max);
+  }
+  const width = preview === null ? (collapsed ? 0 : expanded) : snap(preview);
+  function commit(px) {
+    const next = snap(px);
+    if (next) setSaved(next);
+    setCollapsed(next ? 0 : 1);
+  }
+  return (
+    <div className="sidebar-panel" style={{ width: desktop ? width : undefined }}>
+      <aside id="sidebar" aria-label="Browse PIA results" hidden={desktop && width === 0}>
+        {children}
+      </aside>
+      {desktop && (
+        <Divider
+          label="Resize sidebar"
+          controls="sidebar"
+          hint={width ? 'Drag left to collapse the sidebar' : 'Drag right to open the sidebar'}
+          vertical
+          min={0}
+          max={max}
+          value={width}
+          onPreview={setPreview}
+          onChange={commit}
+          onReset={() => {
+            setSaved(0);
+            setCollapsed(0);
+          }}
+        />
+      )}
+    </div>
   );
 }
 
@@ -92,7 +167,8 @@ export default function ResizableView({ timeline, children, aircraft, mapOnly, t
   }, []);
 
   // Store a fraction so hiding the sidebar or changing screens shares the extra space.
-  const split = width >= 650 && !mapOnly;
+  const resizable = useViewportWidth() > 820 && !mapOnly;
+  const split = width >= 650 && resizable;
   const timelineWidth = clamp(Math.round(ratio * width), 305, width - 290);
   const mapLabel = mapOnly ? 'Exit map only' : 'Map only';
   return (
@@ -101,7 +177,7 @@ export default function ResizableView({ timeline, children, aircraft, mapOnly, t
       ref={visuals}
       style={{
         '--timeline-width': split ? timelineWidth + 'px' : undefined,
-        '--map-height': height && !mapOnly ? clamp(height, 220, 1200) + 'px' : undefined,
+        '--map-height': height && resizable ? clamp(height, 220, 1200) + 'px' : undefined,
       }}
     >
       {timeline}
@@ -139,7 +215,7 @@ export default function ResizableView({ timeline, children, aircraft, mapOnly, t
             onReset={() => setRatio(defaultSplit)}
           />
         )}
-        {!mapOnly && (
+        {resizable && (
           <Divider
             label="Resize map height"
             min={220}
