@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { makePreview } = require('../../scripts/pia/web/preview.js');
 const {
+  compareGroups,
   makeStudy,
   summarizeMappings,
   normalize,
@@ -229,6 +231,36 @@ test('About counts each predicted PIA once by method across the full study', () 
     sequences: 33,
     other: 23,
   });
+});
+
+test('static explorer starts with complete histories, map endpoints and full-study counts', () => {
+  const data = require('../../scripts/pia/web/snapshot/study.json');
+  const preview = makePreview(data);
+  const full = makeStudy(data).groups.sort(compareGroups);
+  const opening = makeStudy(preview.data).groups.sort(compareGroups);
+  assert.deepEqual(preview.counts, { observed: 754, matched: 379, groups: 643 });
+  assert.equal(preview.selection, 'A87DAB');
+  assert.equal(opening[2].id, preview.selection);
+  const start = full.findIndex((g) => g.id === preview.selection) - 2;
+  assert.deepEqual(opening, full.slice(start, start + 10));
+  for (const group of opening) {
+    for (const { from, to } of group.flights) {
+      assert.deepEqual(preview.data.airports[from], data.airports[from]);
+      assert.deepEqual(preview.data.airports[to], data.airports[to]);
+    }
+  }
+  assert.ok(JSON.stringify(preview).length < JSON.stringify(data).length / 20);
+});
+
+test('a new snapshot without the example aircraft can open on an unresolved PIA', () => {
+  const preview = makePreview({
+    ...windowDates,
+    pias: [{ id: '000001', reports: [[1, 2]] }],
+    flights: { '000001': [] },
+  });
+  assert.equal(preview.selection, '000001');
+  assert.deepEqual(preview.counts, { observed: 1, matched: 0, groups: 1 });
+  assert.equal(makeStudy(preview.data).groups[0].pias[0].count, 2);
 });
 
 test('server snapshot reconciles with the combined and annual study exports', () => {

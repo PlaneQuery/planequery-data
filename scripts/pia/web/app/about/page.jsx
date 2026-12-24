@@ -9,8 +9,8 @@ export const metadata = {
   description: 'How FAAPIA.org matches privacy addresses to aircraft, the results and how to contribute.',
 };
 
-// Keep the totals in sync with /api/study when the snapshot is refreshed.
-export const dynamic = 'force-dynamic';
+// Compute the coverage once per build, from the same snapshot as the explorer.
+export const dynamic = 'force-static';
 
 async function Methods() {
   const data = JSON.parse(await readSnapshot());

@@ -121,6 +121,10 @@ function searchGroup(g, q) {
   );
 }
 
+function compareGroups(a, b) {
+  return Number(!!b.real) - Number(!!a.real) || a.id.localeCompare(b.id);
+}
+
 // Count each matched PIA once, by its primary reason. Dated evidence alone
 // never assigns an address for the full period.
 function summarizeMappings({ pias, flights }) {
@@ -223,6 +227,7 @@ function makeStudy(data, year) {
 
 module.exports = {
   makeStudy,
+  compareGroups,
   summarizeMappings,
   isoDay,
   utcDay,

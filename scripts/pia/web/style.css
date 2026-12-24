@@ -65,7 +65,7 @@ header {
 .period:focus-within, .period:hover { border-color: var(--blue) }
 .layout { display: grid; grid-template-columns: auto minmax(0,1fr); height: calc(100dvh - var(--header) - var(--toolbar)) }
 
-.sidebar-panel { position: relative; min-height: 0 }
+.sidebar-panel { position: relative; min-height: 0; width: clamp(296px, 24vw, 365px) }
 aside { container: results / inline-size; display: flex; flex-direction: column; height: 100%; background: white; border-right: 1px solid var(--line) }
 .sidebar-top { padding: 21px 20px 0 }
 .heading { gap: 8px; margin-bottom: 15px }
@@ -81,13 +81,20 @@ aside { container: results / inline-size; display: flex; flex-direction: column;
 #status button { flex: 1; padding: 13px 0 14px; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; margin-bottom: -1px; border-bottom: 2px solid transparent }
 #status button b { font-size: 20px; color: var(--ink); letter-spacing: -.45px }
 #status button[aria-pressed=true], #tabs button[aria-pressed=true] { border-color: var(--blue); color: var(--blue) }
-#status button:hover, #status button:hover b, #status button[aria-pressed=true] b { color: var(--blue) }
+#status button:disabled { opacity: 1; cursor: progress }
+#status button:enabled:hover, #status button:enabled:hover b, #status button[aria-pressed=true] b { color: var(--blue) }
 #list-controls { padding: 0 19px 0 22px; min-height: 43px; justify-content: space-between; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid #edf1f6 }
 #list-controls label { gap: 3px; color: #485d79 }
+#list-controls [role=alert] button { color: var(--blue); text-decoration: underline }
 #list-controls select { field-sizing: content }
 #list-controls .lucide, #order .lucide { width: 15px }
 #results { overflow: auto; position: relative; scrollbar-width: thin; scrollbar-color: #d1dce9 transparent }
 .result { width: 100%; text-align: left; justify-content: space-between; min-height: 72px; padding: 12px 19px 12px 22px; border-bottom: 1px solid #edf1f6 }
+/* Skip layout for offscreen charts. Reserve the text height for two, three
+   or four lines so scrolling to the selected aircraft stays accurate. */
+.result { content-visibility: auto; contain-intrinsic-block-size: auto 47px }
+.result:has(.owner-label) { contain-intrinsic-block-size: auto 59px }
+.result:has(.linked-label) { contain-intrinsic-block-size: auto 79px }
 .result strong { font: 700 16px var(--mono); letter-spacing: .2px }
 .result small { color: #65758a; font-size: 11px; margin-left: 8px }
 .result-text > span:not(.result-first) { display: block; margin-top: 5px; font-size: 12.5px; color: var(--muted) }
@@ -235,6 +242,7 @@ dialog p { color: #455770; font-size: 14px; line-height: 1.6; margin-top: 10px }
   .metrics > div { padding: 0 16px }
 }
 @media (max-width: 1100px) {
+  .sidebar-panel { width: 266px }
   .sidebar-top { padding-inline: 14px }
   #status { margin-inline: -14px }
   .result { padding-inline: 16px }

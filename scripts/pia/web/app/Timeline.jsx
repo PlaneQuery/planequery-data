@@ -173,9 +173,7 @@ export default function Timeline({
                             r={l.flights.length ? 2.6 : 5}
                             onClick={() => onReport(l, day)}
                           >
-                            <title>
-                              {date(day)} UTC · {units(n, 'flagged report')}
-                            </title>
+                            <title>{`${date(day)} UTC · ${units(n, 'flagged report')}`}</title>
                           </circle>
                         ),
                     )}
@@ -191,9 +189,7 @@ export default function Timeline({
                           rx="1.5"
                           onClick={() => onFlight(f)}
                         >
-                          <title>
-                            {stamp(f.takeoff)} {zoneLabel} · {airport(f.from)} → {airport(f.to)}
-                          </title>
+                          <title>{`${stamp(f.takeoff)} ${zoneLabel} · ${airport(f.from)} → ${airport(f.to)}`}</title>
                         </rect>
                       ))}
                   </g>
@@ -216,10 +212,7 @@ export default function Timeline({
                         onFlight(r.flights.reduce((best, f) => (distance(f) < distance(best) ? f : best)));
                       }}
                     >
-                      <title>
-                        {id} · {units(r.flights.length, 'flight')} · {flightDate(r.first.takeoff)} –{' '}
-                        {flightDate(r.last.landing)} {zoneLabel}
-                      </title>
+                      <title>{`${id} · ${units(r.flights.length, 'flight')} · ${flightDate(r.first.takeoff)} – ${flightDate(r.last.landing)} ${zoneLabel}`}</title>
                       <rect
                         x={a}
                         y={pos - 9}
@@ -281,9 +274,7 @@ export default function Timeline({
                       }
                       onClick={() => onStep(i)}
                     >
-                      <title>
-                        {a.id} → {b.id} · {duration(e.gap)} between flights
-                      </title>
+                      <title>{`${a.id} → ${b.id} · ${duration(e.gap)} between flights`}</title>
                       <path d={d} stroke="transparent" strokeWidth="14" />
                       <path d={d} className="link" />
                       <circle cx={x1} cy={y1} r="4" stroke={color(g, a.id)} />

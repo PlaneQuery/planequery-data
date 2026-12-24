@@ -1,36 +1,43 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Maximize2, Minimize2, PanelLeftOpen } from 'lucide-react';
+import { useHydratedState } from './useHydratedState';
 
-// Explorer mounts after the study has loaded on the client. Remember only layout
-// preferences, and keep the controls usable when storage is disabled.
 export function useLayoutPreference(key, fallback) {
   const name = 'pia.layout.' + key;
-  const [value, setValue] = useState(() => {
+  const [value, setValue] = useHydratedState(fallback, () => {
     try {
-      const stored = Number(localStorage.getItem(name) ?? NaN);
+      const stored = Number(window.localStorage.getItem(name) ?? NaN);
       if (Number.isFinite(stored)) return stored;
     } catch {}
     return fallback;
   });
-  useEffect(() => {
-    try {
-      if (value === fallback) localStorage.removeItem(name);
-      else localStorage.setItem(name, String(value));
-    } catch {}
-  }, [value, fallback, name]);
-  return [value, setValue];
+  // Only explicit changes may replace a saved value, never the server defaults.
+  const save = useCallback(
+    (next) => {
+      setValue(next);
+      try {
+        if (next === fallback) window.localStorage.removeItem(name);
+        else window.localStorage.setItem(name, String(next));
+      } catch {}
+    },
+    [fallback, name, setValue],
+  );
+  return [value, save];
 }
 
 const clamp = (x, min, max) => Math.max(min, Math.min(x, max));
 
+function subscribeWidth(resize) {
+  window.addEventListener('resize', resize);
+  return () => window.removeEventListener('resize', resize);
+}
+
 function useViewportWidth() {
-  const [width, setWidth] = useState(() => window.innerWidth);
-  useEffect(() => {
-    const resize = () => setWidth(window.innerWidth);
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
-  }, []);
-  return width;
+  return useSyncExternalStore(
+    subscribeWidth,
+    () => window.innerWidth,
+    () => 0,
+  );
 }
 
 function Divider({ label, vertical, min, max, value, onChange, onReset, onPreview, controls, hint }) {

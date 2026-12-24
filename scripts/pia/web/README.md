@@ -24,14 +24,27 @@ Both `npm start` and `npm run dev` listen on all IPv4 interfaces by default.
 Use `npm start -- --hostname 127.0.0.1` for local-only access or
 `npm start -- --port 3200` to change the port.
 
-The explorer reads the entire study from `GET /api/study` once on page load.
-Searches, filters and CSV exports run in the browser. Anyone who can reach
-the server can download the snapshot. For a shared deployment, put the
-server behind your access controls.
+For development, use `npm run dev` after installing dependencies. Changes
+appear without a production rebuild.
 
-The [About page](http://localhost:3000/about) summarizes the full study by
-matching method and links to the sources and issue tracker. The server reads
-the same snapshot for those totals, so refreshing the data updates both pages.
+## Deploy on Vercel
+
+Import the repository and set the [Vercel Root Directory](https://vercel.com/docs/monorepos)
+to `scripts/pia/web`. Use the Next.js preset and the default build settings.
+The build uses the checked-in snapshot and requires no Python data preparation.
+
+Next.js prerenders the explorer, [About](http://localhost:3000/about) and
+`GET /api/study` at build time. About includes the calculated match rate
+without fetching the study in the browser. The explorer opens with ten
+complete aircraft histories and loads the full study in the background.
+The browser caches that file by content hash. Searches, filters and CSV
+exports run locally once the full study arrives.
+
+To refresh production, commit the updated `snapshot/study.json` and redeploy.
+For a self-hosted production server, rebuild and restart. Anyone who can reach
+the site can download the full snapshot.
+
+## Map tiles
 
 Leaflet requests [OpenStreetMap](https://www.openstreetmap.org/copyright)
 tiles for the current viewport. The tile requests use the site origin as
@@ -176,7 +189,7 @@ feeds external names back into the flight predictions.
 
 The [reviewed rows](../../../resources/pia/associations.csv) are the offline
 input to both the full builder and the following command. Run it from the
-repository root after editing the CSV. Reload the app to read the updated study.
+repository root after editing the CSV. Rebuild any production deployments.
 
 ```sh
 .venv/bin/python scripts/pia/web/associations.py
@@ -250,7 +263,8 @@ curl -fL "$base/openairframes-2026-12-24-main/$file" -o "$sources/$file"
 
 The builder reconciles the export, flags and prepared flights before
 replacing `snapshot/study.json`. To compare against a separate file, pass
-`--output /path/to/study.json`. Reload the web page to pick up a new snapshot.
+`--output /path/to/study.json`. Reload the development server's page to see
+the new snapshot, or rebuild and redeploy for production.
 
 ## Tests
 

@@ -1,6 +1,7 @@
-import { createContext, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useMemo, useRef } from 'react';
 import { Clock3, X } from 'lucide-react';
 import { createTimeFormat } from './timeFormat.mjs';
+import { useHydratedState } from './useHydratedState';
 
 const TimeContext = createContext(null);
 export const useTime = () => useContext(TimeContext);
@@ -13,16 +14,17 @@ function readPreference(name, choices) {
   return choices[0];
 }
 
-// Page only mounts the explorer on the client after the snapshot arrives.
+const defaultFormat = createTimeFormat({ zone: 'utc', clock: '24' }, { locale: 'en-US', timeZone: 'UTC' });
+
 export function TimeProvider({ children }) {
   const dialog = useRef(null);
-  const [settings, setSettings] = useState(() => ({
+  const [settings, setSettings] = useHydratedState(null, () => ({
     zone: readPreference('zone', ['local', 'utc']),
     clock: readPreference('clock', ['auto', '12', '24']),
   }));
   const format = useMemo(
     () => ({
-      ...createTimeFormat(settings),
+      ...(settings ? createTimeFormat(settings) : defaultFormat),
       openSettings: () => dialog.current.showModal(),
     }),
     [settings],
@@ -37,7 +39,7 @@ export function TimeProvider({ children }) {
     }
   }
 
-  const selected = { zone: settings.zone, clock: format.hour12 ? '12' : '24' };
+  const selected = { zone: settings?.zone ?? 'utc', clock: format.hour12 ? '12' : '24' };
   function option(name, value, label) {
     return (
       <label>
