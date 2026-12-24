@@ -1,0 +1,107 @@
+.route-map {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  min-height: inherit;
+  overflow: hidden;
+  font-size: 12px;
+  color: #203453;
+}
+.route-map .rm-canvas {
+  position: absolute;
+  inset: 0;
+  background: #d4e6f2;
+  font-family: inherit;
+}
+.route-map .leaflet-tile-pane { filter: saturate(.34) contrast(.87) brightness(1.065) }
+.route-map .leaflet-control-attribution {
+  background: #ffffffda;
+  border-radius: 5px 0 0;
+  font-size: 10px;
+  padding: 2px 6px;
+}
+.route-map .leaflet-control-attribution a { color: #3b597a }
+.route-map .leaflet-tooltip { max-width: 220px; white-space: normal }
+.route-map .rm-mode, .route-map .rm-tools, .route-map .rm-empty {
+  display: flex;
+  position: absolute;
+  z-index: 1000;
+  padding: 3px;
+  background: #fff;
+  border: 1px solid #19385822;
+  border-radius: 9px;
+  box-shadow: 0 2px 6px #17325116;
+}
+.route-map .rm-mode { left: 12px; top: 12px }
+.route-map .rm-tools { right: 12px; top: 12px; flex-direction: column; gap: 2px }
+.route-map button {
+  border-radius: 6px;
+  color: #465b76;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  height: 27px;
+  padding: 0 10px;
+  font: inherit;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.route-map button:hover { background: #edf2f9 }
+.route-map button[aria-pressed=true] { background: #e8f0ff; color: #1e5ad2 }
+.route-map .rm-tools button { width: 27px; padding: 0 }
+.route-map .rm-tools svg { width: 16px; height: 16px; stroke-width: 2 }
+.route-map .rm-tools button:last-child { margin-top: 3px }
+.route-map .rm-empty {
+  left: 50%;
+  top: 50%;
+  width: max-content;
+  max-width: 86%;
+  transform: translate(-50%, -50%);
+  font-weight: 600;
+  text-align: center;
+  padding: 9px 14px;
+}
+.route-map .rm-caption {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 1000;
+  font-size: 10px;
+  color: #435776;
+  background: #ffffffda;
+  padding: 3px 6px;
+  border-radius: 0 5px 0 0;
+}
+.route-map .rm-plane span, .route-map .rm-plane svg { display: block; width: 100%; height: 100% }
+.route-map .rm-plane svg {
+  fill: currentColor;
+  stroke: white;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 1px 2px #17325140);
+}
+.route-map .rm-code, .route-map .rm-city {
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.route-map .rm-code {
+  display: grid;
+  place-items: center;
+  font: 700 11px/1 "SFMono-Regular", Consolas, monospace;
+  color: #1c3453;
+  border-radius: 5px;
+  background: #fffe;
+  border: 1px solid #223f5f24;
+  box-shadow: 0 1px 4px #223f5f1f;
+}
+.route-map .rm-city {
+  font-size: 10px;
+  color: #7e91a7;
+  text-shadow: 1px 1px white;
+  line-height: 20px;
+}

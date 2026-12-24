@@ -1,5 +1,8 @@
 # Data https://huggingface.co/datasets/ggman12/planequery-data-flights
 Find a wrong or missing flight? File a github or huggingface issue.
+
+[Run the 2025–2026 PIA Explorer](scripts/pia/web/README.md) to follow ICAO handoffs on a timeline and map and search historical owner records.
+
 # Setup
 pip install -e .
 

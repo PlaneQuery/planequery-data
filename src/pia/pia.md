@@ -7,6 +7,14 @@ ordinary address. A match says nothing about who was on board.
 [Run locally](#run-locally) · [Methods](methods.md) · [Python interface](#solver-interfaces) ·
 [Accuracy checks](#how-to-interpret-accuracy) · [Validation guide](../../scripts/pia/validation.md)
 
+## 2025–2026 handoff explorer
+
+[Run the Next.js explorer](../../scripts/pia/web/README.md) to follow
+address changes on a timeline and map. Search by real or privacy ICAO,
+registration or owner and inspect dated FAA and flight records. The Git
+snapshot covers January 1, 2025 through December 22, 2026. The extended
+study below uses a different window.
+
 ## Results from the local cache
 
 [Interactive results](../../outputs/pia/extended-study/overview.html) · [Compare inputs and controls](../../outputs/pia/extended-study/current/checks.html) · [Current run](../../outputs/pia/extended-study/current/README.md) · [Unresolved cases](../../outputs/pia/extended-study/current/review/unassigned.csv)
