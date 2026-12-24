@@ -315,7 +315,7 @@ export default function RouteMap({ flights, real, selected = [], onSelect, airpo
       maxZoom: 18,
       trackResize: false,
       zoomSnap: 0.25,
-      scrollWheelZoom: false,
+      scrollWheelZoom: true,
       attributionControl: false,
     });
     mapRef.current = map;
