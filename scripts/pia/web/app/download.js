@@ -1,4 +1,4 @@
-import { isoDay } from '../model';
+import { isoDay, roles } from '../model';
 
 function results(groups, year) {
   const rows = [
@@ -81,6 +81,36 @@ export function download(type, groups, current, study, year) {
           e.gap,
           g.pias[0].pia.serials,
         ]);
+  } else if (type === 'associations') {
+    rows = [
+      [
+        'real_icao',
+        'registration',
+        'certificate_issued',
+        'faa_names_in_period',
+        'associated_name',
+        'relationship',
+        'source',
+        'source_url',
+        'checked_on',
+        'list_date',
+      ],
+    ];
+    for (const g of groups)
+      for (const link of g.owners.associations)
+        for (const source of link.sources)
+          rows.push([
+            g.real,
+            link.registration,
+            link.issued,
+            link.registrants.join(' | '),
+            link.name,
+            roles[link.role],
+            source.label,
+            source.url,
+            link.role === 'charter' ? '' : source.asOf,
+            link.role === 'charter' ? source.asOf : '',
+          ]);
   } else if (type === 'owners') {
     rows = [
       [

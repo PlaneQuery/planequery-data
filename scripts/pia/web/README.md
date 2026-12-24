@@ -53,7 +53,7 @@ This browser remembers the panel sizes and collapsed sidebar across visits.
 ## Follow a handoff
 
 - Press `/` to search for a real or privacy ICAO, registration, registered
-  name or reported owner/operator. Search ignores punctuation and case.
+  name, associated person, company or operator. Search ignores punctuation and case.
   Use the filters to find multiple PIAs, multiple names or records needing review.
 - Start with `A87DAB` for an example with four PIAs. Click a numbered
   connector, use the arrow keys or select a handoff row. The map follows
@@ -64,7 +64,7 @@ This browser remembers the panel sizes and collapsed sidebar across visits.
   Missing endpoints leave a flight in the table with no invented route.
 - Select a lane label to filter the flight list or a report dot to inspect
   that day's evidence. **Evidence** includes resolver reasons, dated links
-  and warnings. **Export CSV** saves results, handoffs or owner records for
+  and warnings. **Export CSV** saves results, handoffs, associations or owner records for
   the filtered groups, or the flights of the selected group.
 
 ## Dates and interpretation
@@ -105,6 +105,80 @@ inspect the first corresponding flight under that address.
   may identify an operator. Different names can also reflect corrections
   or address reuse. Dates are estimates of when a listing applied in the
   study. They do not establish a sale, beneficial ownership or who was aboard.
+
+### People, companies and operators
+
+Search for `Elon Musk`, `Jeff Bezos` or `Executive Jet Management`. Select
+**Associations & sources** or open **Owners**. Each entry lists the role,
+aircraft, certificate issue date, available FAA registrant names and links
+to the original sources. The filters **With associations** and **With operators**
+limit the results. **Export CSV → Associations and sources** includes one row
+per source for all associations on the filtered aircraft.
+
+The bundled study has sourced associations for **114 of 268** matched real ICAOs.
+For example, N11AF lists TVPX Aircraft Solutions Inc Trustee in its FAA history.
+The [Aircraft sheet](https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg/edit#gid=1440833509&range=H73:I73)
+associates it with Jeff Bezos. [Planespotters](https://www.planespotters.net/hex/A029E0)
+also identifies Executive Jet Management as its operator.
+
+- **Associated person** and **Associated organization** describe public links
+  to the aircraft. They can include a user, lessee or corporate parent.
+- **Reported operator** means a source specifically identifies an operator.
+  **Authorized charter operator** means the aircraft appeared on that operator's
+  [FAA Part 135 list](https://www.faa.gov/about/officeorg/headquartersoffices/avs/faa-certificated-aircraft-operators-legal-part-135-holders)
+  on the displayed date. A charter authorization counts only in a period
+  containing that day. The FAA replaces its online file periodically.
+- For other sources, **Checked** is the date of review. Year filters require
+  an overlapping valid listing for the same certificate. The source may be
+  newer than the study and cannot establish a precise period of use.
+  The associations do not identify passengers or assign operators to flights.
+  The original FAA and reported names remain separate, including withheld names.
+
+The [resolver](../../../src/aircraft/associations.py) uses the registration,
+its ordinary ICAO and its FAA certificate issue date. It never matches on a
+shared trustee alone, uses a date-limited PIA prediction as an identity, or
+feeds external names back into the flight predictions.
+
+### Refresh associations
+
+The [reviewed rows](../../../resources/pia/associations.csv) are the offline
+input to both the full builder and the following command. Run it from the
+repository root after editing the CSV. Reload the app to read the updated study.
+
+```sh
+.venv/bin/python scripts/pia/web/associations.py
+```
+
+To reproduce the directory matching, save the public exports locally and write a
+new candidate file. This step leaves the reviewed file and study untouched.
+
+```sh
+sources=$(mktemp -d)
+sheet=https://docs.google.com/spreadsheets/d/1SsdEMEs-ACQem2l1mox-hzlw8-bG1_rEKNYPP3bfpfg
+curl -fL "$sheet/export?format=csv&gid=1440833509" -o "$sources/aircraft.csv"
+curl -fL https://aeropattern.com/principals -o "$sources/directory.html"
+.venv/bin/python scripts/pia/web/associations.py \
+  --sheet "$sources/aircraft.csv" --directory "$sources/directory.html" \
+  --checked "$(date -u +%F)" --candidates "$sources/candidates.csv"
+```
+
+For FAA charter records, install the optional XLSX reader with
+`python -m pip install -e '.[operator-sources]'`. Supply `--part135 operators.xlsx`,
+`--list-date YYYY-MM-DD` and `--master ReleasableAircraft_YYYY-MM-DD.zip`
+with `--candidates`. Use the workbook's actual list date and a corresponding
+FAA master. The bundled matches used the December 21, 2026 list and December 22
+master. The importer checks the registration and serial, allowing numerical
+leading zeros, and skips unexplained serial differences.
+
+Review candidates against the original source and FAA history before including
+them in the CSV. Check for aircraft transfers, mixed person/company labels,
+and conflicts. Where multiple certificates exist the directory importer leaves
+`issued` blank for review. For each supported link use one row per source with
+the exact certificate date, a role (`person`, `organization`, `operator`, or
+`charter`), display name, source label, direct HTTPS URL and reference date
+(`as_of`). For corporate filings, include the relevant subsidiary in the label.
+Keep only mappings with evidence for that specific registration. Spreadsheet
+coordinates can change as the source is edited.
 
 ## Refresh the snapshot
 
@@ -151,7 +225,7 @@ From the repository root, run
 
 ```sh
 npm --prefix scripts/pia/web test
-.venv/bin/python -m pytest -q tests/pia/test_web.py tests/pia/test_web_owners.py
+.venv/bin/python -m pytest -q tests/pia/test_web*.py
 ```
 
 ## Data credits

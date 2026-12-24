@@ -8,10 +8,11 @@ import {
   Copy,
   History,
   Info,
+  Link2,
   Plane,
   Radio,
 } from 'lucide-react';
-import { isoDay, ownerFocus, ownerOn } from '../model';
+import { associationMatch, isoDay, ownerFocus, ownerOn, roles } from '../model';
 import { airport, date, duration, kind, number, reason, stamp } from './format';
 import Timeline from './Timeline';
 import Records from './Records';
@@ -22,11 +23,16 @@ const RouteMap = dynamic(() => import('./RouteMap'), {
   loading: () => <div className="loading">Loading map…</div>,
 });
 
-function Summary({ g, at, onOwners }) {
+function Summary({ g, at, query, onOwners }) {
   const [copied, setCopied] = useState(false);
   const owner = ownerOn(g, at);
   const reported = !owner?.name && g.owners.reports.find((r) => r.dates.includes(isoDay(at)));
   const tail = owner?.registration || g.owners.records.at(-1)?.registration;
+  const links = g.owners.associations;
+  const matching = associationMatch(g, query);
+  const link =
+    matching && matching.issued === owner?.issued ? matching : links.find((a) => a.issued === owner?.issued);
+  const names = new Set(links.map((a) => a.name));
   const metric = (n, label) => (
     <div>
       <b>{number(n)}</b>
@@ -87,6 +93,19 @@ function Summary({ g, at, onOwners }) {
             </button>
           ) : (
             <span className="unresolved-label">Privacy ICAO address</span>
+          )}
+          {!!links.length && (
+            <button
+              className="owner-link association-link"
+              onClick={onOwners}
+              title={link ? roles[link.role] + ' · ' + link.name : 'View associations across certificates'}
+            >
+              <Link2 />
+              {link && <strong>{link.name}</strong>}
+              {link && names.size > 1 && <span>+{names.size - 1}</span>}
+              <span>{link && '· '}Associations &amp; sources</span>
+              <ChevronRight />
+            </button>
           )}
         </div>
       </div>
@@ -303,7 +322,7 @@ export default function Detail({ group: g, study, airports, query, mapOnly, togg
   if (g.real && !g.lanes[0].flights.length) alerts.push('No flights under the real ICAO in this period.');
   return (
     <section id="details" aria-label="Aircraft details">
-      <Summary g={g} at={at} onOwners={() => revealRecords('owners')} />
+      <Summary g={g} at={at} query={query} onOwners={() => revealRecords('owners')} />
       {!!alerts.length && (
         <div id="notice">
           <Info />

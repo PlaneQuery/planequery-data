@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
-import { flightForOwner, normalize, ownerOn, utcDay } from '../model';
+import { ArrowRight, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
+import { flightForOwner, normalize, ownerOn, roles, utcDay } from '../model';
 import { airport, date, duration, kind, number, reason, stamp, units } from './format';
 
 const pageSize = 40;
@@ -25,12 +25,55 @@ function Grid({ headers, children, mode, viewport }) {
   );
 }
 
+function Associations({ links, query }) {
+  if (!links.length) return <p className="note">No sourced association for this period.</p>;
+  return (
+    <section className="note associations" aria-label="People and organizations">
+      <h3>People and organizations</h3>
+      <p>
+        Sources link these names to the aircraft. The links do not establish ownership, operation of a
+        particular flight or who was aboard.
+      </p>
+      {links.map((link) => (
+        <div
+          className={'association' + (query && normalize(link.name).includes(query) ? ' search-hit' : '')}
+          key={[link.issued, link.role, link.name].join('/')}
+        >
+          <div>
+            <small>{roles[link.role]}</small>
+            <strong>{link.name}</strong>
+          </div>
+          <div>
+            <small>
+              FAA registrant · {link.registration} · Issued {date(link.issued)}
+            </small>
+            {link.registrants.join(' · ') || 'FAA name unavailable in this period'}
+          </div>
+          <div>
+            {link.sources.map((s) => (
+              <div key={s.url + s.asOf}>
+                <a href={s.url} target="_blank" rel="noopener noreferrer">
+                  {s.label} <ExternalLink />
+                </a>
+                <small>
+                  {link.role === 'charter' ? 'List dated' : 'Checked'} {date(s.asOf)}
+                </small>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function Owners({ g, at, query, onFlight }) {
   const { records, reports } = g.owners;
   const selected = ownerOn(g, at);
   const highlight = (r) => query && normalize(r.name).includes(query);
   return (
     <div className="owners">
+      <Associations links={g.owners.associations} query={query} />
       <div className="note">
         <h3>FAA registration history · {g.real}</h3>
         <p>

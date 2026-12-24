@@ -238,3 +238,88 @@ test('server snapshot reconciles with the combined and annual study exports', ()
     }
   }
 });
+
+test('associations follow certificates, preserve blank FAA names and do not imply a flight', () => {
+  const listing = (issued, name) => ({
+    registration: 'N1',
+    observed: issued,
+    issued,
+    name,
+    status: 'Valid Registration',
+  });
+  const source = { label: 'Directory', url: 'https://example.org', asOf: '2026-01-01' };
+  const link = (issued, name, role) => ({ issued, name, role, sources: [source] });
+  const data = {
+    ...windowDates,
+    pias: [
+      {
+        ...match,
+        id: '00000A',
+        reports: [
+          [0, 1],
+          [1, 1],
+        ],
+      },
+      { id: '00000B', real: null, reports: [[1, 1]] },
+    ],
+    flights: { ABC123: [flight(-2), flight(2)], '00000A': [], '00000B': [] },
+    registry: { ABC123: [listing('2025-12-31', 'Trustee'), listing('2026-01-01', null)] },
+    associations: {
+      ABC123: [
+        link('2025-12-31', 'Previous Group', 'organization'),
+        link('2025-12-31', 'Wrong Date', 'charter'),
+        link('2026-01-01', 'New Person', 'person'),
+        link('2026-01-01', 'Air Company', 'charter'),
+      ],
+      '00000B': [link('2026-01-01', 'Unresolved', 'person')],
+    },
+  };
+  const [before] = makeStudy(data, 2025).groups;
+  const [after, unresolved] = makeStudy(data, 2026).groups;
+  assert.ok(searchGroup(before, 'PREVIOUSGROUP') && !searchGroup(after, 'PREVIOUSGROUP'));
+  assert.ok(!searchGroup(before, 'NEWPERSON') && searchGroup(after, 'NEWPERSON'));
+  assert.ok(!after.owners.names.size);
+  assert.equal(ownerOn(after, midnight).name, null);
+  assert.deepEqual(after.owners.associations[0].registrants, []);
+  assert.deepEqual(ownerFocus(after, 'NEWPERSON'), { step: 0, flight: null, day: midnight });
+  assert.equal(unresolved.owners.associations.length, 0);
+  assert.ok(!searchGroup(before, 'WRONGDATE') && !searchGroup(after, 'WRONGDATE'));
+  assert.ok(searchGroup(after, 'AIRCOMPANY'));
+});
+
+test('reviewed personal and corporate searches preserve original names and sources', () => {
+  const data = require('../../scripts/pia/web/snapshot/study.json');
+  const { groups } = makeStudy(data);
+  const search = (q) => groups.filter((g) => searchGroup(g, normalize(q)));
+  assert.deepEqual(
+    search('ELON-musk')
+      .map((g) => g.id)
+      .sort(),
+    ['A835AF', 'AA4C66', 'ABD9B5'],
+  );
+  assert.deepEqual(
+    search('Jeff Bezos')
+      .map((g) => g.id)
+      .sort(),
+    ['A029E0', 'A18D57', 'AA314F'],
+  );
+  const [g] = search('Falcon Landing LLC');
+  assert.equal(g.id, 'A835AF');
+  assert.ok(search('SpaceX').includes(g));
+  const person = g.owners.associations.find((r) => r.name === 'Elon Musk');
+  assert.ok(person.sources.some((s) => s.url.endsWith('range=H4:I4')));
+  assert.deepEqual(person.registrants, ['FALCON LANDING LLC']);
+  assert.deepEqual(
+    search('Executive Jet Management')
+      .map((g) => g.id)
+      .sort(),
+    ['A029E0', 'AA314F'],
+  );
+  for (const group of groups) {
+    for (const link of group.owners.associations) {
+      assert.ok(link.sources.length && link.sources.every((s) => s.label && s.url.startsWith('https://')));
+    }
+    assert.equal(group.owners.associations.length, data.associations[group.id]?.length || 0);
+  }
+  assert.ok(!makeStudy(data, 2025).groups.some((g) => searchGroup(g, 'SUNSETAVIATION')));
+});
