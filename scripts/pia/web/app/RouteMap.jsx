@@ -6,6 +6,7 @@ import L from 'leaflet';
 import { feature, mesh } from 'topojson-client';
 import world from 'world-atlas/countries-110m.json';
 import us from 'us-atlas/states-10m.json';
+import { enableMapZoom } from './mapZoom';
 import './map.css';
 
 const countries = feature(world, world.objects.countries);
@@ -37,7 +38,13 @@ function addBasemap(map) {
   // Keep a local, low-detail map under the optional network tiles. Only
   // viewport tile coordinates and the origin are sent to the tile server.
   map.createPane('atlas').style.zIndex = '150';
-  const style = { pane: 'atlas', interactive: false, color: '#b5c6d1', weight: 1 };
+  const style = {
+    pane: 'atlas',
+    renderer: L.svg({ pane: 'atlas', padding: 0.5 }),
+    interactive: false,
+    color: '#b5c6d1',
+    weight: 1,
+  };
   for (const offset of [-360, 0, 360]) {
     L.geoJSON(countries, {
       ...style,
@@ -189,6 +196,7 @@ function drawRoutes(layer, scene, overview, choose) {
     const radius = p.chosen ? 6 : p.focus ? 3.5 : 2.5;
     if (p.chosen) {
       L.circleMarker(p.position, {
+        className: 'rm-airport',
         radius: 12,
         stroke: false,
         fillColor: color,
@@ -198,6 +206,7 @@ function drawRoutes(layer, scene, overview, choose) {
     }
     const label = [p.code, p.city].filter(Boolean).join(' · ');
     L.circleMarker(p.position, {
+      className: 'rm-airport',
       radius,
       color: 'white',
       weight: p.chosen ? 2.5 : 1,
@@ -295,6 +304,7 @@ function drawLabels(map, layer, scene, cities) {
 export default function RouteMap({ flights, real, selected = [], onSelect, airports }) {
   const container = useRef(null);
   const mapRef = useRef(null);
+  const zoomRef = useRef(null);
   const [allFor, setAllFor] = useState(null);
   const overview = !selected.length || allFor === selected;
   const cities = useMemo(() => Object.values(airports).sort((a, b) => b[3] - a[3]), [airports]);
@@ -314,24 +324,34 @@ export default function RouteMap({ flights, real, selected = [], onSelect, airpo
       minZoom: 1,
       maxZoom: 18,
       trackResize: false,
-      zoomSnap: 0.25,
-      scrollWheelZoom: true,
+      renderer: L.svg({ padding: 0.5 }),
+      zoomSnap: 0,
+      zoomAnimation: false,
+      scrollWheelZoom: false,
+      doubleClickZoom: false,
       attributionControl: false,
     });
     mapRef.current = map;
     L.control.attribution({ prefix: false }).addTo(map);
     addBasemap(map);
+    const zoom = enableMapZoom(map);
+    zoomRef.current = zoom;
     let pendingFit;
+    const cancelFit = () => clearTimeout(pendingFit);
+    map.on('zoomstart dragstart', cancelFit);
     const resize = new ResizeObserver(() => {
       map.invalidateSize({ debounceMoveend: true });
       // Avoid fetching tiles for every intermediate zoom level while dragging.
-      clearTimeout(pendingFit);
+      cancelFit();
       pendingFit = setTimeout(() => refit(map), 80);
     });
     resize.observe(container.current);
     return () => {
       resize.disconnect();
-      clearTimeout(pendingFit);
+      cancelFit();
+      map.off('zoomstart dragstart', cancelFit);
+      zoom.destroy();
+      zoomRef.current = null;
       map.remove();
       mapRef.current = null;
     };
@@ -339,6 +359,7 @@ export default function RouteMap({ flights, real, selected = [], onSelect, airpo
 
   useEffect(() => {
     const map = mapRef.current;
+    zoomRef.current.finish();
     const routes = L.layerGroup().addTo(map),
       labels = L.layerGroup().addTo(map);
     const drawing = { ...scene, planes: [] };
@@ -373,17 +394,20 @@ export default function RouteMap({ flights, real, selected = [], onSelect, airpo
         </div>
       )}
       <div className="rm-tools">
-        <button type="button" aria-label="Zoom map in" onClick={() => mapRef.current.zoomIn()}>
+        <button type="button" aria-label="Zoom map in" onClick={() => zoomRef.current.zoomBy(1)}>
           <Plus />
         </button>
-        <button type="button" aria-label="Zoom map out" onClick={() => mapRef.current.zoomOut()}>
+        <button type="button" aria-label="Zoom map out" onClick={() => zoomRef.current.zoomBy(-1)}>
           <Minus />
         </button>
         <button
           type="button"
           aria-label="Fit routes to map"
           title="Fit routes"
-          onClick={() => fit(mapRef.current, scene.bounds)}
+          onClick={() => {
+            zoomRef.current.finish();
+            fit(mapRef.current, scene.bounds);
+          }}
         >
           <Scan />
         </button>

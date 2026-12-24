@@ -15,6 +15,12 @@
   font-family: inherit;
 }
 .route-map .leaflet-tile-pane { filter: saturate(.34) contrast(.87) brightness(1.065) }
+/* Leaflet scales the whole SVG during zoom. Keep airport dots at screen size. */
+.route-map .rm-airport {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(var(--marker-scale, 1));
+}
 .route-map .leaflet-control-attribution {
   background: #ffffffda;
   border-radius: 5px 0 0;
