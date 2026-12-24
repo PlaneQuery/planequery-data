@@ -167,7 +167,8 @@ export default function About() {
             <p>
               General aviation, including private jets and the PIA program, is subsidized by fees paid by
               commercial airline passengers (
-              <a href="https://www.gao.gov/assets/gao-07-773r.pdf#page=4">United States GAO report</a>; ChatGPT).
+              <a href="https://www.gao.gov/assets/gao-07-773r.pdf#page=4">United States GAO report</a>;{' '}
+              <a href="https://chatgpt.com/share/6a909523-031c-83ea-bab3-eff944281c31">ChatGPT</a>).
               It is not in the interest of the general public for a small number of aircraft to hide their identities.
             </p>
           </section>
